@@ -1,4 +1,5 @@
 #include "OBSBasicSettings.hpp"
+#include "TribuCastScheduler.hpp"
 
 #ifdef YOUTUBE_ENABLED
 #include <docks/YouTubeAppDock.hpp>
@@ -79,6 +80,12 @@ int OBSBasicSettings::findService(const std::function<bool(const ServiceItemData
 
 void OBSBasicSettings::InitStreamPage()
 {
+
+    // TribuCast-specific controls (the scheduler itself outlives Settings).
+    auto *tribucastPanel = tribucast::makePanel(this, ui->server, ui->key);
+    static_cast<QLayout *>(ui->streamkeyPageLayout)->addWidget(tribucastPanel);
+    ui->getStreamKeyButton->setProperty("tribucastOriginalText", ui->getStreamKeyButton->text());
+
 	ui->connectAccount2->setVisible(false);
 	ui->disconnectAccount->setVisible(false);
 	ui->bandwidthTestEnable->setVisible(false);
@@ -515,6 +522,30 @@ void OBSBasicSettings::UpdateKeyLink()
 		ui->getStreamKeyButton->setTargetUrl(QUrl(streamKeyLink));
 		ui->getStreamKeyButton->show();
 	}
+
+    // Keep the existing key storage and normal service URL handling.
+    const bool isTribuCast = ui->service->currentText() == QStringLiteral("TribuCast");
+    if (auto *panel = findChild<QGroupBox *>("tribucastScheduler"))
+        panel->setVisible(isTribuCast);
+
+    const bool wasTribuCast = ui->key->property("tribucastSelected").toBool();
+    if (isTribuCast) {
+        ui->streamKeyLabel->setText(QTStr("Basic.Settings.Stream.TribuCast.SecurityCode"));
+        ui->getStreamKeyButton->setText(QTStr("Basic.Settings.Stream.TribuCast.GetSecurityCode"));
+        // Do not expose another provider's key when switching services.
+        if (!wasTribuCast && !ui->key->text().startsWith(QStringLiteral("Gipfy-")))
+            ui->key->clear();
+        ui->key->setEchoMode(QLineEdit::Normal);
+        ui->show->hide();
+    } else if (wasTribuCast) {
+        ui->key->setEchoMode(QLineEdit::Password);
+        ui->show->setText(QTStr("Show"));
+        ui->show->show();
+        ui->getStreamKeyButton->setText(
+            ui->getStreamKeyButton->property("tribucastOriginalText").toString());
+    }
+    ui->key->setProperty("tribucastSelected", isTribuCast);
+
 }
 
 void OBSBasicSettings::LoadServices(bool showAll)
