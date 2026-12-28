@@ -2758,6 +2758,26 @@
             "recommended": {
                 "max audio bitrate": 96
             }
+        },
+        {
+            "name": "TribuCast",
+            "stream_key_link": "https://client.tribucast.com/users/sign_in",
+            "servers": [
+                {
+                    "name": "TribuCast (A)",
+                    "url": "rtmp://bintu-stream.nanocosmos.de:1935/rec"
+                },
+                {
+                    "name": "TribuCast (B)",
+                    "url": "rtmp://bintu-stream.nanocosmos.de:80/rec"
+                }
+            ],
+            "supported video codecs": [
+                "h264"
+            ],
+            "supported audio codecs": [
+                "aac"
+            ]
         }
     ]
 }
