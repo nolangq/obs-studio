@@ -1,5 +1,6 @@
 #include "OBSBasicSettings.hpp"
 #include "TribuCastScheduler.hpp"
+#include <QSignalBlocker>
 
 #ifdef YOUTUBE_ENABLED
 #include <docks/YouTubeAppDock.hpp>
@@ -84,6 +85,87 @@ void OBSBasicSettings::InitStreamPage()
     // TribuCast-specific controls (the scheduler itself outlives Settings).
     auto *tribucastPanel = tribucast::makePanel(this, ui->server, ui->key);
     static_cast<QLayout *>(ui->streamkeyPageLayout)->addWidget(tribucastPanel);
+
+#ifdef _WIN32
+    // This control is owned by the existing TribuCast scheduler group.
+    // Merely opening Settings or selecting TribuCast must not change priority.
+    auto *priorityRow = new QWidget(tribucastPanel);
+    priorityRow->setObjectName("tribucastPriorityRow");
+    auto *priorityLayout = new QHBoxLayout(priorityRow);
+    priorityLayout->setContentsMargins(0, 0, 0, 0);
+    auto *priorityLabel = new QLabel(priorityRow);
+    priorityLabel->setTextFormat(Qt::PlainText);
+    auto *priorityButton = new QPushButton(tribucast::tr("Set High priority"), priorityRow);
+    priorityButton->setObjectName("tribucastSetHighPriority");
+    priorityButton->setToolTip(tribucast::tr(
+        "Save High as OBS's process priority. This preference is shared across services. "
+        "OBS applies it while outputs are active."));
+    priorityLayout->addWidget(priorityLabel, 1);
+    priorityLayout->addWidget(priorityButton);
+    static_cast<QVBoxLayout *>(tribucastPanel->layout())->insertWidget(0, priorityRow);
+
+    const auto refreshPriority = [this, priorityLabel, priorityButton] {
+        config_t *cfg = App()->GetAppConfig();
+        const QString saved = cfg ? QString::fromUtf8(
+            config_get_string(cfg, "General", "ProcessPriority")) : QString();
+        QString display = saved;
+        if (ui->processPriority) {
+            const int idx = ui->processPriority->findData(saved);
+            if (idx >= 0)
+                display = ui->processPriority->itemText(idx);
+        }
+        if (display.isEmpty())
+            display = tribucast::tr("Unavailable");
+        priorityLabel->setText(tribucast::tr("Process priority: %1").arg(display));
+        priorityButton->setEnabled(cfg && ui->processPriority &&
+                                   ui->processPriority->findData(QStringLiteral("High")) >= 0);
+    };
+    connect(priorityButton, &QPushButton::clicked, priorityRow,
+            [this, priorityRow, refreshPriority] {
+        if (ui->service->currentText() != QStringLiteral("TribuCast") ||
+            !ui->processPriority)
+            return;
+        config_t *cfg = App()->GetAppConfig();
+        const int highIndex = ui->processPriority->findData(QStringLiteral("High"));
+        if (!cfg || highIndex < 0) {
+            QMessageBox::warning(priorityRow, tribucast::tr("Process priority"),
+                                 tribucast::tr("OBS process priority is unavailable."));
+            return;
+        }
+
+        // Save only the selected native OBS preference, without saving other
+        // pending settings, resetting the video output, or rearming a schedule.
+        const bool hadUserValue = config_has_user_value(cfg, "General", "ProcessPriority");
+        const QByteArray previous(config_get_string(cfg, "General", "ProcessPriority"));
+        config_set_string(cfg, "General", "ProcessPriority", "High");
+        if (config_save_safe(cfg, "tmp", nullptr) != CONFIG_SUCCESS) {
+            if (hadUserValue)
+                config_set_string(cfg, "General", "ProcessPriority", previous.constData());
+            else
+                config_remove_value(cfg, "General", "ProcessPriority");
+            QMessageBox::warning(priorityRow, tribucast::tr("Process priority"),
+                                 tribucast::tr("Could not save the OBS process priority."));
+            refreshPriority();
+            return;
+        }
+        // Keep the normal Advanced Settings combo synchronized, without firing
+        // AdvancedChanged (which could trigger unrelated settings/video saves).
+        {
+            const QSignalBlocker blocker(ui->processPriority);
+            ui->processPriority->setCurrentIndex(highIndex);
+        }
+        // Match OBS's normal priority lifecycle: idle OBS stays at its normal
+        // runtime priority; an already-active output gets the change now.
+        if (main->Active())
+            SetProcessPriority("High");
+        refreshPriority();
+    });
+    auto *priorityRefresh = new QTimer(priorityRow);
+    connect(priorityRefresh, &QTimer::timeout, priorityRow, refreshPriority);
+    priorityRefresh->start(500);
+    refreshPriority();
+#endif
+
     ui->getStreamKeyButton->setProperty("tribucastOriginalText", ui->getStreamKeyButton->text());
 
 	ui->connectAccount2->setVisible(false);
@@ -297,7 +379,11 @@ void OBSBasicSettings::LoadStream1Settings()
 	UpdateMultitrackVideo();
 
 	bool streamActive = obs_frontend_streaming_active();
-	ui->streamPage->setEnabled(!streamActive);
+	// Preserve OBS's live destination lock, but keep the scheduler
+	// accessible in the same Stream settings page for TribuCast.
+	tribucast::setStreamPageLiveAccess(
+	    ui->streamPage, findChild<QGroupBox *>("tribucastScheduler"),
+	    streamActive, ui->service->currentText() == QStringLiteral("TribuCast"));
 
 	ui->ignoreRecommended->setChecked(ignoreRecommended);
 	ui->whipSimulcastTotalLayers->setValue(whipSimulcastTotalLayers);
@@ -525,6 +611,8 @@ void OBSBasicSettings::UpdateKeyLink()
 
     // Keep the existing key storage and normal service URL handling.
     const bool isTribuCast = ui->service->currentText() == QStringLiteral("TribuCast");
+    // Hide the Stream Advanced Options group only for TribuCast.
+    ui->serviceAdvancedOptionsGroupBox->setVisible(!isTribuCast);
     if (auto *panel = findChild<QGroupBox *>("tribucastScheduler"))
         panel->setVisible(isTribuCast);
 
@@ -532,6 +620,11 @@ void OBSBasicSettings::UpdateKeyLink()
     if (isTribuCast) {
         ui->streamKeyLabel->setText(QTStr("Basic.Settings.Stream.TribuCast.SecurityCode"));
         ui->getStreamKeyButton->setText(QTStr("Basic.Settings.Stream.TribuCast.GetSecurityCode"));
+        // The native integration must use the management page even when the
+        // RTMP services plugin is using an older downloaded service registry.
+        ui->getStreamKeyButton->setTargetUrl(QUrl(QStringLiteral(
+            "https://client.tribucast.com/lcmanagestreams")));
+        ui->getStreamKeyButton->show();
         // Do not expose another provider's key when switching services.
         if (!wasTribuCast && !ui->key->text().startsWith(QStringLiteral("Gipfy-")))
             ui->key->clear();

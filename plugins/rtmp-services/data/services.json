@@ -2761,7 +2761,7 @@
         },
         {
             "name": "TribuCast",
-            "stream_key_link": "https://client.tribucast.com/users/sign_in",
+            "stream_key_link": "https://client.tribucast.com/lcmanagestreams",
             "servers": [
                 {
                     "name": "TribuCast (A)",

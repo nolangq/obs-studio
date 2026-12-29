@@ -10,6 +10,10 @@
 #include <QDateTimeEdit>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QInputDialog>
+#include <QAbstractScrollArea>
+#include <QScrollBar>
+#include <QSpinBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -79,8 +83,10 @@ class Scheduler final : public QObject {
     QTimer poll;
     QDateTime startAt, stopAt, requestAt;
     QByteArray destination;
-    QString message = tr("Not armed");
+    QString message = tr("Not activated");
     QPointer<QAction> cancelAction;
+    QPointer<QAction> extendAction;
+    QPointer<QAction> quickExtendAction;
     QPointer<QWidget> settingsDialog;
     bool streamBusy = false;
     bool exiting = false;
@@ -90,6 +96,17 @@ class Scheduler final : public QObject {
         message = text;
         if (cancelAction)
             cancelAction->setEnabled(state != State::Idle);
+        const bool canExtend = !exiting && state == State::Running;
+        if (extendAction)
+            extendAction->setEnabled(canExtend);
+        if (quickExtendAction)
+            quickExtendAction->setEnabled(canExtend);
+    }
+
+    QString runningMessage() const
+    {
+        return tr("Scheduled broadcast streaming. Stop: %1 (local time).")
+            .arg(stopAt.toLocalTime().toString("MMM d yyyy, h:mm AP"));
     }
 
     void finish(const QString &text)
@@ -169,7 +186,7 @@ class Scheduler final : public QObject {
             self->streamBusy = true;
             if (self->state == State::Starting) {
                 self->state = State::Running;
-                self->setMessage(tr("Scheduled broadcast streaming."));
+                self->setMessage(self->runningMessage());
             } else if (self->state == State::Armed) {
                 self->finish(tr("Canceled: streaming was started manually."));
             }
@@ -223,6 +240,31 @@ class Scheduler final : public QObject {
                 QMessageBox::information(nullptr, tr("TribuCast schedule"), status());
             });
         }
+        // OBS disables the Stream settings page while live. Keep extension
+        // controls in Tools, available without modifying the streaming output.
+        quickExtendAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(
+            "TribuCast: Extend broadcast by 15 minutes"));
+        if (quickExtendAction) {
+            quickExtendAction->setEnabled(false);
+            connect(quickExtendAction.data(), &QAction::triggered, this, [this] {
+                extendAndReport(15);
+            });
+        }
+        extendAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(
+            "TribuCast: Extend broadcast..."));
+        if (extendAction) {
+            extendAction->setEnabled(false);
+            connect(extendAction.data(), &QAction::triggered, this, [this] {
+                bool ok = false;
+                const int minutes = QInputDialog::getInt(
+                    static_cast<QWidget *>(obs_frontend_get_main_window()),
+                    tr("Extend TribuCast broadcast"),
+                    tr("Minutes to add to the scheduled stop time:"),
+                    15, 1, 1440, 1, &ok);
+                if (ok)
+                    extendAndReport(minutes);
+            });
+        }
         poll.start();
     }
 
@@ -245,12 +287,62 @@ public:
                !obs_frontend_streaming_active();
     }
 
+    bool canExtend() const
+    {
+        return !exiting && state == State::Running &&
+               obs_frontend_streaming_active() &&
+               QDateTime::currentDateTimeUtc() < stopAt;
+    }
+
+    QDateTime scheduledStop() const { return stopAt; }
+
     QString status() const
     {
         if (exiting)
             return message;
         return message + QStringLiteral("\n") +
                (obs_frontend_streaming_active() ? tr("OBS: streaming") : tr("OBS: not streaming"));
+    }
+
+    // The timer, output, encoder and destination remain untouched. Only the
+    // deadline changes. This runs on the same GUI thread as tick().
+    QString extendByMinutes(int minutes)
+    {
+        if (exiting || state != State::Running || !obs_frontend_streaming_active())
+            return tr("There is no active scheduled TribuCast broadcast to extend.");
+        if (minutes < 1 || minutes > 1440)
+            return tr("Enter between 1 and 1440 minutes.");
+        if (currentDestination() != destination)
+            return tr("The saved streaming destination changed. Check OBS manually.");
+        if (QDateTime::currentDateTimeUtc() >= stopAt)
+            return tr("The scheduled stop deadline has already arrived. Check OBS manually.");
+
+        const auto extended = stopAt.addSecs(static_cast<qint64>(minutes) * 60);
+        if (!extended.isValid())
+            return tr("The requested stop time is invalid.");
+
+        // Apply to the live schedule FIRST. A disk error must not cut off a
+        // broadcast whose operator has successfully extended the deadline.
+        stopAt = extended;
+        setMessage(runningMessage());
+        if (config_t *cfg = obs_frontend_get_profile_config()) {
+            config_set_int(cfg, "TribuCastScheduler", "StopUtc", stopAt.toSecsSinceEpoch());
+            if (config_save_safe(cfg, "tmp", nullptr) == CONFIG_SUCCESS)
+                return {};
+        }
+        setMessage(runningMessage() +
+                   tr(" Extension is active, but the new time could not be saved to the profile."));
+        return {};
+    }
+
+    void extendAndReport(int minutes)
+    {
+        const auto error = extendByMinutes(minutes);
+        auto *parent = static_cast<QWidget *>(obs_frontend_get_main_window());
+        if (!error.isEmpty())
+            QMessageBox::warning(parent, tr("TribuCast schedule"), error);
+        else
+            QMessageBox::information(parent, tr("TribuCast schedule"), status());
     }
 
     void cancel()
@@ -266,7 +358,7 @@ public:
                 const QString &server, const QString &code)
     {
         if (!canArm())
-            return tr("Stop the current broadcast before arming another schedule.");
+            return tr("Stop the current broadcast before activating another schedule.");
         if (!validCode(code) || !validServer(server))
             return tr("Select a TribuCast server and enter a valid Gipfy- code.");
         const auto now = QDateTime::currentDateTimeUtc();
@@ -275,7 +367,7 @@ public:
             return tr("Start must be in the future and stop must be after start.");
         const auto expected = digest(server, code);
         if (currentDestination() != expected)
-            return tr("Click Apply to save the selected server and Gipfy, then arm the schedule.");
+            return tr("Click Apply to save the selected server and Gipfy, then activate the schedule.");
 
         // Save dates only, as a draft in the current OBS profile. An OBS restart
         // deliberately does not rearm the schedule; an operator must confirm it.
@@ -291,12 +383,65 @@ public:
         startAt = start.toUTC();
         stopAt = stop.toUTC();
         state = State::Armed;
-        setMessage(tr("Armed for %1 – %2. Close Settings and keep OBS awake.")
+        setMessage(tr("Activated for %1 - %2. Close Settings and keep OBS awake.")
                        .arg(start.toLocalTime().toString("MMM d yyyy, h:mm AP"),
                             stop.toLocalTime().toString("MMM d yyyy, h:mm AP")));
         return {};
     }
 };
+
+// Temporarily retain just the scheduler's widget ancestry. Disabling a parent
+// widget would disable the scheduler too; disabling its sibling branches
+// leaves the destination and all other stream settings locked while live.
+inline void setStreamPageLiveAccess(QWidget *page, QWidget *panel,
+                                    bool streamActive, bool isTribuCast)
+{
+    if (!page)
+        return;
+    // Undo only locks that we applied, not pre-existing OBS widget states.
+    for (auto *widget : page->findChildren<QWidget *>()) {
+        if (widget->property("tribucastLiveLocked").toBool()) {
+            widget->setProperty("tribucastLiveLocked", false);
+            widget->setEnabled(true);
+        }
+    }
+
+    if (!streamActive) {
+        page->setEnabled(true);
+        return;
+    }
+    if (!isTribuCast || !panel || !page->isAncestorOf(panel)) {
+        page->setEnabled(false);
+        return;
+    }
+    page->setEnabled(true);
+    for (auto *branch = panel; branch != page; branch = branch->parentWidget()) {
+        auto *parent = branch->parentWidget();
+        if (!parent) {
+            page->setEnabled(false);
+            return;
+        }
+        auto *scrollArea = qobject_cast<QAbstractScrollArea *>(parent);
+        for (auto *sibling : parent->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (sibling == branch || sibling->isWindow())
+                continue;
+            // Keep the scroll area's bars usable to reach the scheduler.
+            if (scrollArea &&
+                (sibling == scrollArea->horizontalScrollBar() ||
+                 sibling == scrollArea->verticalScrollBar() ||
+                 sibling->isAncestorOf(scrollArea->horizontalScrollBar()) ||
+                 sibling->isAncestorOf(scrollArea->verticalScrollBar())))
+                continue;
+            if (!sibling->testAttribute(Qt::WA_ForceDisabled)) {
+                sibling->setProperty("tribucastLiveLocked", true);
+                sibling->setEnabled(false);
+            }
+        }
+    }
+    // Fail closed if a different OBS widget hierarchy still blocks the panel.
+    if (!panel->isEnabled())
+        page->setEnabled(false);
+}
 
 inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
 {
@@ -327,8 +472,9 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
     form->addRow(tr("Start (local time)"), start);
     form->addRow(tr("Stop (local time)"), stop);
     layout->addLayout(form);
-    auto *hint = new QLabel(tr("Verify the Gipfy for this service, click Apply, then arm the schedule. "
-                               "Keep OBS open and the computer awake. Use OBS's normal controls for manual broadcasts."),
+    auto *hint = new QLabel(tr("Verify the Gipfy for this service, click Apply, then activate the schedule. "
+                               "Keep OBS open and the computer awake. While live, add time here or use Tools > TribuCast. "
+                               "Use OBS's normal controls for manual broadcasts."),
                             group);
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -337,11 +483,51 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
     status->setTextFormat(Qt::PlainText);
     layout->addWidget(status);
     auto *buttons = new QHBoxLayout;
-    auto *arm = new QPushButton(tr("Arm schedule"), group);
+    auto *arm = new QPushButton(tr("Activate schedule"), group);
     auto *cancel = new QPushButton(tr("Cancel schedule"), group);
     buttons->addWidget(arm);
     buttons->addWidget(cancel);
     layout->addLayout(buttons);
+
+    // No changes to the output configuration are needed to extend a broadcast.
+    // The input always represents minutes ADDED to the current stop deadline.
+    auto *extensionRow = new QWidget(group);
+    auto *extensionLayout = new QHBoxLayout(extensionRow);
+    extensionLayout->setContentsMargins(0, 0, 0, 0);
+    auto *extensionLabel = new QLabel(tr("Add time"), extensionRow);
+    auto *extensionMinutes = new QSpinBox(extensionRow);
+    extensionMinutes->setRange(1, 1440);
+    extensionMinutes->setValue(15);
+    extensionMinutes->setSuffix(tr(" min"));
+    extensionLabel->setBuddy(extensionMinutes);
+    auto *extend = new QPushButton(tr("Extend broadcast"), extensionRow);
+    extensionLayout->addWidget(extensionLabel);
+    extensionLayout->addWidget(extensionMinutes);
+    extensionLayout->addWidget(extend, 1);
+    layout->addWidget(extensionRow);
+
+    // Synchronize the date/time display when an extension succeeds in either
+    // this panel or the Tools menu. Live controls never re-arm the scheduler.
+    auto refreshControls = [=, &scheduler] {
+        const bool canArm = scheduler.canArm();
+        const bool canExtend = scheduler.canExtend();
+        start->setEnabled(canArm);
+        stop->setEnabled(canArm);
+        arm->setEnabled(canArm);
+        cancel->setEnabled(scheduler.armed());
+        extensionRow->setEnabled(canExtend);
+        if (canExtend && scheduler.scheduledStop().isValid())
+            stop->setDateTime(scheduler.scheduledStop().toLocalTime());
+        status->setText(scheduler.status());
+    };
+    QObject::connect(extend, &QPushButton::clicked, group, [=, &scheduler] {
+        const auto error = scheduler.extendByMinutes(extensionMinutes->value());
+        if (!error.isEmpty())
+            QMessageBox::warning(group, tr("TribuCast schedule"), error);
+        refreshControls();
+    });
+    refreshControls();
+
     QObject::connect(arm, &QPushButton::clicked, group, [=, &scheduler] {
         auto error = scheduler.arm(start->dateTime(), stop->dateTime(),
                                    server->currentData().toString(), key->text());
@@ -354,11 +540,7 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
         status->setText(scheduler.status());
     });
     auto *refresh = new QTimer(group);
-    QObject::connect(refresh, &QTimer::timeout, group, [=, &scheduler] {
-        status->setText(scheduler.status());
-        arm->setEnabled(scheduler.canArm());
-        cancel->setEnabled(scheduler.armed());
-    });
+    QObject::connect(refresh, &QTimer::timeout, group, refreshControls);
     refresh->start(500);
     group->hide();
     return group;
