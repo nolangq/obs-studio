@@ -86,6 +86,47 @@ void OBSBasicSettings::InitStreamPage()
     auto *tribucastPanel = tribucast::makePanel(this, ui->server, ui->key);
     static_cast<QLayout *>(ui->streamkeyPageLayout)->addWidget(tribucastPanel);
 
+    // Place the sign-in help and compact requirements notice below Destination,
+    // before the existing expanding spacer. Do not move the scheduler.
+    auto *tribucastSignInHelp = new QLabel(
+        tribucast::tr("Not signed in? <a href=\"https://client.tribucast.com/users/sign_in\">"
+                     "Sign in to TribuCast</a> first, then click Get My Stream Security Code."),
+        this);
+    tribucastSignInHelp->setObjectName("tribucastSignInHelp");
+    tribucastSignInHelp->setTextFormat(Qt::RichText);
+    tribucastSignInHelp->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    tribucastSignInHelp->setOpenExternalLinks(true);
+    tribucastSignInHelp->setWordWrap(true);
+    tribucastSignInHelp->hide();
+
+    auto *tribucastRequirements = new QGroupBox(tribucast::tr("System Requirements"), this);
+    tribucastRequirements->setObjectName("tribucastSystemRequirements");
+    auto *requirementsLayout = new QVBoxLayout(tribucastRequirements);
+    auto *requirementsText = new QLabel(
+        tribucast::tr("16 GB system memory\n"
+                     "Wired internet connection with more than 10 Mbps upload speed\n"
+                     "Running additional applications simultaneously is not advised without additional memory."),
+        tribucastRequirements);
+    requirementsText->setTextFormat(Qt::PlainText);
+    requirementsText->setWordWrap(true);
+    requirementsLayout->addWidget(requirementsText);
+    tribucastRequirements->hide();
+
+    auto *tribucastStreamLayout = ui->streamkeyPageLayout;
+    int noticeIndex = tribucastStreamLayout->indexOf(tribucastPanel);
+    if (noticeIndex < 0)
+        noticeIndex = tribucastStreamLayout->count();
+    for (int i = 0; i < noticeIndex; ++i) {
+        auto *item = tribucastStreamLayout->itemAt(i);
+        if (item && item->spacerItem() && item->expandingDirections().testFlag(Qt::Vertical)) {
+            noticeIndex = i;
+            break;
+        }
+    }
+    tribucastStreamLayout->insertWidget(noticeIndex, tribucastSignInHelp);
+    tribucastStreamLayout->insertWidget(noticeIndex + 1, tribucastRequirements);
+
+
 #ifdef _WIN32
     // This control is owned by the existing TribuCast scheduler group.
     // Merely opening Settings or selecting TribuCast must not change priority.
@@ -611,6 +652,11 @@ void OBSBasicSettings::UpdateKeyLink()
 
     // Keep the existing key storage and normal service URL handling.
     const bool isTribuCast = ui->service->currentText() == QStringLiteral("TribuCast");
+    // These advisory controls belong exclusively to the TribuCast service.
+    if (auto *signInHelp = findChild<QLabel *>("tribucastSignInHelp"))
+        signInHelp->setVisible(isTribuCast);
+    if (auto *requirements = findChild<QGroupBox *>("tribucastSystemRequirements"))
+        requirements->setVisible(isTribuCast);
     // Hide the Stream Advanced Options group only for TribuCast.
     ui->serviceAdvancedOptionsGroupBox->setVisible(!isTribuCast);
     if (auto *panel = findChild<QGroupBox *>("tribucastScheduler"))
