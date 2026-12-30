@@ -1,4 +1,6 @@
 #include "OBSBasicSettings.hpp"
+#include "TribuCastQuickGuide.hpp"
+#include <QVBoxLayout>
 #include "TribuCastBackupRecording.hpp"
 #include <QLayout>
 #include "TribuCastScheduler.hpp"
@@ -239,6 +241,10 @@ void OBSBasicSettings::InitStreamPage()
 	auto *backupPanel = tribucast_backup_recording::makePanel(this, ui->service);
 	static_cast<QLayout *>(ui->streamkeyPageLayout)->addWidget(backupPanel);
 	LoadServices(false);
+
+	// TribuCast quick guide: compact help above Destination.
+	auto *tribucastQuickGuide = tribucast_quickguide::makeGuide(this, ui->service);
+	ui->streamkeyPageLayout->insertWidget(0, tribucastQuickGuide);
 
 	ui->twitchAddonDropdown->addItem(QTStr("Basic.Settings.Stream.TTVAddon.None"));
 	ui->twitchAddonDropdown->addItem(QTStr("Basic.Settings.Stream.TTVAddon.BTTV"));
@@ -776,6 +782,8 @@ void OBSBasicSettings::LoadServices(bool showAll)
 	}
 
 	ui->service->blockSignals(false);
+	// TribuCast quick guide: service list may change with signals blocked.
+	tribucast_quickguide::sync(this, ui->service);
 }
 
 static inline bool is_auth_service(const std::string &service)
