@@ -1,4 +1,6 @@
 #include "OBSBasicSettings.hpp"
+#include "TribuCastBackupRecording.hpp"
+#include <QLayout>
 #include "TribuCastScheduler.hpp"
 #include <QSignalBlocker>
 
@@ -233,6 +235,9 @@ void OBSBasicSettings::InitStreamPage()
 	m.setTop(vertSpacing / 2);
 	ui->streamkeyPageLayout->setContentsMargins(m);
 
+	// TribuCast backup pilot panel
+	auto *backupPanel = tribucast_backup_recording::makePanel(this, ui->service);
+	static_cast<QLayout *>(ui->streamkeyPageLayout)->addWidget(backupPanel);
 	LoadServices(false);
 
 	ui->twitchAddonDropdown->addItem(QTStr("Basic.Settings.Stream.TTVAddon.None"));
