@@ -93,8 +93,9 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
     // Use plain text and native Qt styling; no credentials or dynamic data.
     auto *summary = text(guide,
         QStringLiteral("Before each broadcast: Verify Server A/B and the Stream Security Code. "
-                       "Set High priority, enable approved backup if needed, and click Apply. "
-                       "Set start/stop times, Activate schedule, then close Settings."));
+                       "Set High priority, check that automatic backup is enabled, and click Apply. "
+                       "Set start/stop times, Activate schedule, then close Settings. "
+                       "If recovery is needed, protect the backup here."));
     layout->addWidget(summary);
 
     auto *details = new QWidget(guide);
@@ -107,7 +108,7 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
     addScenario(detailsLayout, details, QStringLiteral("Before the service"),
         QStringLiteral("Use the security code for this service, not a previous event. "
                        "If you need the code, select Get My Stream Security Code. "
-                       "Test the camera and sound, use wired internet, check backup status, "
+                       "Check the camera and sound, use wired internet, check backup status, "
                        "and keep OBS open and the computer awake. Confirm the schedule is activated."));
     addScenario(detailsLayout, details, QStringLiteral("Start or stop manually"),
         QStringLiteral("If an automatic schedule is active, cancel it first. Close Settings, then use "
@@ -125,8 +126,13 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
                        "Notify your TribuCast monitor or IT. Do not manually delete or move an active backup."));
     addScenario(detailsLayout, details, QStringLiteral("After the service"),
         QStringLiteral("Confirm the livestream has stopped and any local backup has finalized. "
-                       "If recovery may be needed, use Tools > TribuCast: Protect current / last backup. "
-                       "Notify your monitor."));
+                       "If recovery may be needed, select Protect current / last backup in the automatic backup section "
+                       "and notify your monitor."));
+    addScenario(detailsLayout, details, QStringLiteral("Local backup retention"),
+        QStringLiteral("With IT-authorized cleanup enabled, routine verified backups are kept for 30 days by default. "
+                       "Protected, interrupted or uncertain backups are kept. Use Protect saved backup to preserve an earlier recording before activating a new schedule. "
+                       "Only release protection when your monitor or IT confirms recovery is no longer needed. "
+                       "If automatic cleanup is disabled, backups remain until IT manages them."));
 
     details->hide();
     layout->addWidget(details);

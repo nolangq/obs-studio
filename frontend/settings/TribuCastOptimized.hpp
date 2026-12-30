@@ -130,19 +130,16 @@ inline bool isTribuCast(obs_service_t *service)
     return match;
 }
 
-inline QString selectEncoder(QComboBox *detected, config_t *cfg)
+inline QString selectEncoder(QComboBox *detected)
 {
     if (!detected)
         return {};
     // The normal OBS Settings encoder list has already filtered by the service
     // and registered encoder support. Presence is not proof of driver success.
-    const auto forced = QString::fromUtf8(config_get_string(cfg, Section, "TrialForceSoftware"));
-    if (forced != QStringLiteral("true")) {
-        for (const char *id : {"qsv", "nvenc", "amd"}) {
-            const auto choice = QString::fromLatin1(id);
-            if (detected->findData(choice) >= 0)
-                return choice;
-        }
+    for (const char *id : {"qsv", "nvenc", "amd"}) {
+        const auto choice = QString::fromLatin1(id);
+        if (detected->findData(choice) >= 0)
+            return choice;
     }
     if (detected->findData(QStringLiteral("x264")) >= 0)
         return QStringLiteral("x264");
@@ -213,7 +210,7 @@ inline Transition transition(config_t *cfg, const QJsonObject &beforeSave,
             }
             t.message = QStringLiteral("Automatic TribuCast optimization is currently qualified for Simple output mode, a 16:9 canvas, and mono/stereo audio only. Other configurations need SCI review.");
         } else {
-            t.encoder = selectEncoder(detected, cfg);
+            t.encoder = selectEncoder(detected);
             if (t.encoder.isEmpty()) {
                 t.message = QStringLiteral("No compatible H.264 encoder was detected. No automatic changes were made.");
                 return t;
@@ -226,17 +223,11 @@ inline Transition transition(config_t *cfg, const QJsonObject &beforeSave,
                 const auto snapshot = encodeSnapshot(beforeSave);
                 config_set_string(cfg, Section, Snapshot, snapshot.constData());
             }
-            // Optional engineer-only trial FPS (20/25/30) and force-software
-            // override may be configured in the TEST profile when OBS is closed.
-            const auto trial = config_get_int(cfg, Section, "TrialFPS");
-            const QByteArray fps = QByteArray::number(static_cast<qlonglong>(trial == 25 || trial == 30 ? trial : 20));
             const auto encoder = t.encoder.toUtf8();
             for (const auto &field : Fields) {
                 const auto name = fieldName(field);
                 const char *value = field.preferred;
-                if (name == QStringLiteral("Video/FPSInt"))
-                    value = fps.constData();
-                else if (name == QStringLiteral("SimpleOutput/StreamEncoder"))
+                if (name == QStringLiteral("SimpleOutput/StreamEncoder"))
                     value = encoder.constData();
                 config_set_string(cfg, field.section, field.key, value);
             }

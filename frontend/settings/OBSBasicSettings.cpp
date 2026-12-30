@@ -3827,7 +3827,7 @@ void OBSBasicSettings::SaveSettings()
 			if (config_save_safe(main->Config(), "tmp", nullptr) == CONFIG_SUCCESS)
 				ok = resetTribuOutputs();
 			if (ok)
-				tribuResult.message = QStringLiteral("Hardware encoder setup failed. Switched to x264 superfast. Verify with a test broadcast.");
+				tribuResult.message = QStringLiteral("Hardware encoder setup failed. Switched to x264 superfast. Confirm video and audio before broadcasting.");
 		}
 		if (!ok) {
 			tribucast_optimized::rollback(main->Config(), tribuResult);
@@ -3835,7 +3835,7 @@ void OBSBasicSettings::SaveSettings()
 			const bool recovered = resetTribuOutputs();
 			tribuResult.message = saved && recovered
 				? QStringLiteral("Optimization could not be initialized. Previous output settings were restored. Contact SCI before broadcasting.")
-				: QStringLiteral("Optimization could not be initialized. Recovery was not confirmed; close OBS and restore the test profile before broadcasting.");
+				: QStringLiteral("Optimization could not be initialized. Recovery was not confirmed; close OBS and contact SCI before broadcasting.");
 		}
 		// Refresh the displayed values so a second Apply cannot save stale widgets.
 		const bool wasLoading = loading;

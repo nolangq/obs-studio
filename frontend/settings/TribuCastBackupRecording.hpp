@@ -8,7 +8,6 @@
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <util/config-file.h>
-#include <QAction>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
@@ -16,15 +15,14 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLockFile>
-#include <QMainWindow>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSettings>
-#include <QStatusBar>
 #include <QStorageInfo>
 #include <QTimer>
 #include <QUuid>
@@ -53,7 +51,6 @@ inline QString nowUtc() { return QDateTime::currentDateTimeUtc().toString(Qt::IS
 struct Admin {
     rules::Policy policy;
     QString root;
-    rules::Bytes simulated;
 };
 inline Admin readAdmin() {
     Admin a;
@@ -75,12 +72,6 @@ inline Admin readAdmin() {
     a.policy.allowed = enabledOK && enabled == 1 && warnOK && startOK && stopOK
         && daysOK && a.policy.valid() && !a.root.isEmpty() &&
         reg.status() == QSettings::NoError;
-    if (reg.contains(QStringLiteral("SimulateFreeGB"))) {
-        bool ok = false;
-        const auto value = reg.value(QStringLiteral("SimulateFreeGB")).toUInt(&ok);
-        if (!ok) a.policy.allowed = false;
-        else a.simulated = value * rules::GB;
-    }
 #endif
     return a;
 }
@@ -88,9 +79,9 @@ inline Admin readAdmin() {
 inline bool samePath(const QString &a, const QString &b) {
     return QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
 }
-// Restrict the pilot to existing local fixed-volume directories and reject
+// Restrict recordings to existing local fixed-volume directories and reject
 // reparse points along every component. Not a defense against concurrent
-// adversarial path substitution; no retention deletion is implemented.
+// adversarial path substitution; cleanup uses a separate handle-based verifier.
 inline bool safeDirectory(const QString &path) {
 #ifdef _WIN32
     const QString p = QDir::fromNativeSeparators(path);
@@ -135,13 +126,13 @@ inline bool safeRegularFile(const QString &path) {
     return false;
 #endif
 }
-inline rules::Bytes freeBytes(const QString &path, rules::Bytes simulated) {
+inline rules::Bytes freeBytes(const QString &path) {
     if (!safeDirectory(path)) return {};
     QStorageInfo volume(path);
     volume.refresh();
     if (!volume.isValid() || !volume.isReady() || volume.isReadOnly() || volume.bytesAvailable() < 0)
         return {};
-    return rules::restrictForTest(static_cast<std::uint64_t>(volume.bytesAvailable()), simulated);
+    return static_cast<std::uint64_t>(volume.bytesAvailable());
 }
 inline bool selectedTribuCast(obs_service_t *service) {
     if (!service) return false;
@@ -205,7 +196,7 @@ struct Journal {
         if (QFileInfo::exists(path) && !safeRegularFile(path)) return false;
         QJsonObject j{
             {QStringLiteral("schema"), 2}, {QStringLiteral("recordingId"), id},
-            {QStringLiteral("createdBy"), QStringLiteral("TribuCast OBS retention pilot")},
+            {QStringLiteral("createdBy"), QStringLiteral("TribuCast OBS backup")},
             {QStringLiteral("file"), QStringLiteral("recording.mkv")},
             {QStringLiteral("state"), state}, {QStringLiteral("startedUtc"), started},
             {QStringLiteral("completedUtc"), ended}, {QStringLiteral("protected"), protectedRecording},
@@ -244,9 +235,6 @@ class Controller {
         status = text;
         const QByteArray msg = text.toUtf8();
         blog(warn ? LOG_WARNING : LOG_INFO, "[TribuCast backup] %s", msg.constData());
-        auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
-        if (auto *window = qobject_cast<QMainWindow *>(main))
-            window->statusBar()->showMessage(text, warn ? 20000 : 10000);
     }
     void releaseBackup() {
         auto *out = backup;
@@ -331,7 +319,7 @@ class Controller {
     void diskCheck() {
         const auto a = readAdmin();
         const auto root = approvedRoot(a);
-        measured = samePath(root, journal.root) ? freeBytes(journal.dir, a.simulated) : rules::Bytes{};
+        measured = samePath(root, journal.root) ? freeBytes(journal.dir) : rules::Bytes{};
         const auto decision = rules::during(a.policy, measured, false);
         if (decision == rules::Continue::StopBackupOnly) {
             notify(QStringLiteral("Backup Recording Stopped: storage is critically low, unavailable, or recording approval changed. Livestream continues; notify your monitor."), true);
@@ -403,7 +391,7 @@ public:
         }
         if (!isSimple() || obs_frontend_recording_active() || nativeAutoRecording()) {
             obs_output_release(current);
-            notify(QStringLiteral("Backup Recording Unavailable: pilot requires Simple Output and no native recording or Always Record When Streaming. Livestream continues."), true);
+            notify(QStringLiteral("Backup Recording Unavailable: automatic backup requires Simple Output and no native recording or Always Record When Streaming. Livestream continues."), true);
             return;
         }
         auto *video = obs_output_get_video_encoder(current);
@@ -426,7 +414,7 @@ public:
             notify(QStringLiteral("Backup Recording Unavailable: cannot open the dedicated backup directory."), true);
             return;
         }
-        measured = freeBytes(folder, a.simulated);
+        measured = freeBytes(folder);
         const auto decision = rules::before(a.policy, true, measured);
         if (decision == rules::Begin::LowOrUnknown || decision == rules::Begin::Disabled) {
             obs_output_release(current);
@@ -627,57 +615,36 @@ inline Controller &controller() {
     static Controller *c = new Controller;
     return *c;
 }
-inline QWidget *retentionParent() {
-    return static_cast<QWidget *>(obs_frontend_get_main_window());
-}
-inline void retentionMessage(const QString &message) {
-    QMessageBox::information(retentionParent(), QStringLiteral("TribuCast retention"), message);
+inline void retentionMessage(QWidget *parent, const QString &message) {
+    QMessageBox::information(parent, QStringLiteral("TribuCast backup"), message);
 }
 inline bool retentionIdle() {
     return !controller().isShutDown() && !controller().busy() &&
         !obs_frontend_streaming_active() && !retention::worker().running();
 }
-inline void pickHistorical(bool release) {
-    if (!retentionIdle()) { retentionMessage(QStringLiteral("Wait until broadcast, backup and retention checks are idle.")); return; }
+inline void pickHistorical(QWidget *parent, bool release) {
+    if (!retentionIdle()) { retentionMessage(parent, QStringLiteral("Wait until broadcast, backup and retention checks are idle.")); return; }
     auto cfg = retention::config();
     if (!cfg.valid || (release && !cfg.releaseAllowed)) {
-        retentionMessage(QStringLiteral("Administrator policy or release authorization is missing.")); return;
+        retentionMessage(parent, QStringLiteral("Administrator policy or release authorization is missing.")); return;
     }
-    const auto path = QFileDialog::getOpenFileName(retentionParent(),
+    const auto path = QFileDialog::getOpenFileName(parent,
         release ? QStringLiteral("Release protection on a verified backup") : QStringLiteral("Protect a historical backup"),
         retention::folder(cfg.root), QStringLiteral("Backup recordings (recording.mkv)"));
     if (path.isEmpty()) return;
-    if (release && QMessageBox::question(retentionParent(), QStringLiteral("Release protection"),
+    if (release && QMessageBox::question(parent, QStringLiteral("Release protection"),
         QStringLiteral("Releasing protection permits future authorized cleanup when the recording is old enough. Continue?"),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-    if (!retentionIdle()) { retentionMessage(QStringLiteral("Broadcast or retention activity began; no change made.")); return; }
-    retentionMessage(retention::changeProtection(retention::config(), path, release));
-}
-inline void addRetentionAction(const char *name, std::function<void()> fn) {
-    auto *a = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(name));
-    if (a) QObject::connect(a, &QAction::triggered, a, [fn=std::move(fn)] { fn(); });
+    if (!retentionIdle()) { retentionMessage(parent, QStringLiteral("Broadcast or retention activity began; no change made.")); return; }
+    retentionMessage(parent, retention::changeProtection(retention::config(), path, release));
 }
 inline void onFrontendEvent(enum obs_frontend_event event) {
     try {
     switch (event) {
     case OBS_FRONTEND_EVENT_FINISHED_LOADING: {
-        // Tools action remains available while the Stream Settings page is disabled.
-        auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("TribuCast: Protect current / last backup"));
-        if (action) QObject::connect(action, &QAction::triggered, action, [] { controller().protect(); });
+        // The background worker has no UI outside the Stream settings panel.
         retention::worker().setReporter([](const QString &message) {
             blog(LOG_INFO, "[TribuCast retention] %s", message.toUtf8().constData());
-            if (auto *w = qobject_cast<QMainWindow *>(retentionParent()))
-                w->statusBar()->showMessage(message, 15000);
-        });
-        addRetentionAction("TribuCast: Preview retention cleanup", [] {
-            if (!retentionIdle()) { retentionMessage(QStringLiteral("Wait until OBS and retention are idle.")); return; }
-            retention::worker().start(true);
-        });
-        addRetentionAction("TribuCast: Protect historical backup", [] { pickHistorical(false); });
-        addRetentionAction("TribuCast: Release backup protection", [] { pickHistorical(true); });
-        addRetentionAction("TribuCast: Create synthetic retention test files", [] {
-            if (!retentionIdle()) { retentionMessage(QStringLiteral("Wait until OBS and retention are idle.")); return; }
-            retentionMessage(retention::fixtures(retention::config()));
         });
         retention::worker().start(false);
         break;
@@ -701,6 +668,10 @@ inline void onFrontendEvent(enum obs_frontend_event event) {
     }
 }
 
+inline void sync(QWidget *settings, QComboBox *service) {
+    if (auto *p = settings->findChild<QGroupBox *>(QStringLiteral("tribucastBackupRecording")))
+        p->setVisible(service->currentText() == QStringLiteral("TribuCast"));
+}
 inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
     auto *group = new QGroupBox(QStringLiteral("TribuCast automatic backup"), parent);
     group->setObjectName(QStringLiteral("tribucastBackupRecording"));
@@ -716,11 +687,20 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
     location->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto *toggle = new QPushButton(group);
     auto *protect = new QPushButton(QStringLiteral("Protect current / last backup"), group);
+    auto *history = new QPushButton(QStringLiteral("Protect saved backup…"), group);
+    auto *release = new QPushButton(QStringLiteral("Release protection…"), group);
+    history->setToolTip(QStringLiteral("Select the recording.mkv for an earlier service; ask your monitor if unsure."));
+    release->setToolTip(QStringLiteral("Release a verified backup only when your monitor confirms it is no longer needed."));
+    auto *actions = new QHBoxLayout;
+    actions->addWidget(history);
+    actions->addWidget(release);
     auto *notice = new QLabel(group);
     notice->setTextFormat(Qt::PlainText);
     notice->setWordWrap(true);
     layout->addWidget(status); layout->addWidget(storage); layout->addWidget(location);
-    layout->addWidget(toggle); layout->addWidget(protect); layout->addWidget(notice);
+    layout->addWidget(toggle); layout->addWidget(protect);
+    layout->addLayout(actions);
+    layout->addWidget(notice);
     auto refresh = [=] {
         auto &c = controller();
         if (c.isShutDown()) return;
@@ -732,22 +712,46 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
         const bool on = optedIn();
         status->setText((root.isEmpty() ? QStringLiteral("Administrator approval/location required. ")
                                         : on ? QStringLiteral("Enabled. ") : QStringLiteral("Disabled. ")) + c.message());
-        auto available = c.busy() ? c.disk() : root.isEmpty() ? rules::Bytes{} : freeBytes(root, a.simulated);
-        storage->setText(available ? QStringLiteral("Available storage: %1 GB%2")
+        auto available = c.busy() ? c.disk() : root.isEmpty() ? rules::Bytes{} : freeBytes(root);
+        QString storageText = available ? QStringLiteral("Available storage: %1 GB")
             .arg(double(*available) / double(rules::GB), 0, 'f', 1)
-            .arg(a.simulated ? QStringLiteral(" (test ceiling active)") : QString{})
-            : QStringLiteral("Available storage: unknown"));
+            : QStringLiteral("Available storage: unknown");
+        if (available && !root.isEmpty()) {
+            if (!c.busy() && *available < a.policy.start)
+                storageText += QStringLiteral(" — not enough space to start a backup; notify your monitor.");
+            else if (*available < a.policy.warn)
+                storageText += QStringLiteral(" — low storage; contact IT.");
+        }
+        storage->setText(storageText);
         location->setText(c.path().isEmpty() ? (root.isEmpty() ? QStringLiteral("Location: not approved")
             : QStringLiteral("Location: ") + QDir(root).filePath(QStringLiteral("TribuCast Backups")))
             : QStringLiteral("Current / last file: ") + c.path());
         toggle->setText(on ? QStringLiteral("Disable automatic backup") : QStringLiteral("Enable automatic backup"));
         toggle->setEnabled(!c.busy() && !obs_frontend_streaming_active() && (on || !root.isEmpty()));
-        protect->setEnabled(c.canProtect());
-        notice->setText(QStringLiteral("MKV | ") + retention::modeLabel(retention::config()) +
-                        QStringLiteral("\n") + retention::worker().message());
+        protect->setEnabled(c.canProtect() && (c.busy() || retentionIdle()));
+        const auto retentionPolicy = retention::config();
+        history->setEnabled(retentionPolicy.valid && retentionIdle());
+        release->setVisible(retentionPolicy.valid && retentionPolicy.releaseAllowed);
+        release->setEnabled(retentionPolicy.valid && retentionPolicy.releaseAllowed && retentionIdle());
+        notice->setText(retention::modeLabel(retentionPolicy));
     };
-    QObject::connect(toggle, &QPushButton::clicked, group, [=] { controller().toggle(); refresh(); });
-    QObject::connect(protect, &QPushButton::clicked, group, [=] { controller().protect(); refresh(); });
+    QObject::connect(toggle, &QPushButton::clicked, group, [=] {
+        if (service->currentText() == QStringLiteral("TribuCast")) controller().toggle();
+        refresh();
+    });
+    QObject::connect(protect, &QPushButton::clicked, group, [=] {
+        if (service->currentText() == QStringLiteral("TribuCast") &&
+            (controller().busy() || retentionIdle())) controller().protect();
+        refresh();
+    });
+    QObject::connect(history, &QPushButton::clicked, group, [=] {
+        if (service->currentText() == QStringLiteral("TribuCast")) pickHistorical(group, false);
+        refresh();
+    });
+    QObject::connect(release, &QPushButton::clicked, group, [=] {
+        if (service->currentText() == QStringLiteral("TribuCast")) pickHistorical(group, true);
+        refresh();
+    });
     QObject::connect(service, &QComboBox::currentTextChanged, group, [=](const QString &) { refresh(); });
     auto *update = new QTimer(group);
     update->setInterval(3000);

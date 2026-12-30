@@ -4,7 +4,7 @@
 
 namespace tribucast_retention_policy {
 inline constexpr std::int64_t Day = 86400;
-enum class Mode { Preview, FixtureDelete, ProductionDelete };
+enum class Mode { Preview, ProductionDelete };
 enum class Decision { KeepUnverified, KeepProtected, KeepNotDue, KeepWrongMode, Preview, Delete };
 struct Policy {
     Mode mode = Mode::Preview;
@@ -30,10 +30,8 @@ inline Decision evaluate(const Policy &p, const Evidence &e, std::int64_t now,
     if (e.held) return Decision::KeepProtected;
     if (now - e.completed < static_cast<std::int64_t>(p.days) * Day)
         return Decision::KeepNotDue;
-    if (p.mode == Mode::FixtureDelete && (!p.testRoot || !e.fixture))
-        return Decision::KeepWrongMode;
-    if (p.mode == Mode::ProductionDelete && (p.testRoot || e.fixture))
-        return Decision::KeepWrongMode;
+    // Old synthetic recordings and their dedicated root are never eligible.
+    if (p.testRoot || e.fixture) return Decision::KeepWrongMode;
     if (forcePreview || p.mode == Mode::Preview || !p.adminAuthorized ||
         !p.currentProcessCannotWritePolicy)
         return Decision::Preview;

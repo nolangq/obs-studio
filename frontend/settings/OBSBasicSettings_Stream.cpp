@@ -784,6 +784,7 @@ void OBSBasicSettings::LoadServices(bool showAll)
 	ui->service->blockSignals(false);
 	// TribuCast quick guide: service list may change with signals blocked.
 	tribucast_quickguide::sync(this, ui->service);
+	tribucast_backup_recording::sync(this, ui->service);
 }
 
 static inline bool is_auth_service(const std::string &service)

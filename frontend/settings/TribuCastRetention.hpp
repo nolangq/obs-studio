@@ -43,7 +43,6 @@ struct Config {
     QString root;
     rules::Policy policy;
     bool valid=false;
-    bool testMode=false;
     bool releaseAllowed=false;
 };
 inline Config config() {
@@ -61,13 +60,11 @@ inline Config config() {
     const auto mode=reg.value(QStringLiteral("RetentionMode"),QStringLiteral("Preview")).toString();
     c.policy.days=days;
     c.policy.testRoot=QFileInfo(root).fileName().compare(QStringLiteral("TribuCastRetentionTest"),Qt::CaseInsensitive)==0;
-    c.testMode=testOk && test==1 && c.policy.testRoot;
-    if (mode==QStringLiteral("FixtureDelete") && c.testMode) c.policy.mode=rules::Mode::FixtureDelete;
     if (mode==QStringLiteral("ProductionDelete") && testOk && test==0 && !c.policy.testRoot)
         c.policy.mode=rules::Mode::ProductionDelete;
     c.policy.adminAuthorized=deletionOk && deletion==1 && c.policy.mode!=rules::Mode::Preview;
     c.policy.currentProcessCannotWritePolicy=tribucast_retention_win::currentProcessCannotWritePolicy();
-    c.releaseAllowed=releaseOk && release==1 && c.policy.currentProcessCannotWritePolicy;
+    c.releaseAllowed=releaseOk && release==1 && testOk && test==0 && !c.policy.testRoot && c.policy.currentProcessCannotWritePolicy;
     c.valid=daysOk && deletionOk && testOk && releaseOk && c.policy.valid() &&
         reg.status()==QSettings::NoError && !raw.isEmpty() && root.size()>3 &&
         tribucast_retention_win::normalLocalPath(root);
@@ -76,13 +73,11 @@ inline Config config() {
     return c;
 }
 inline QString modeLabel(const Config &c) {
-    if (!c.valid) return QStringLiteral("Retention unavailable: administrator policy/location required.");
+    if (!c.valid) return QStringLiteral("Backup retention is managed by IT. Administrator setup required.");
     if (!c.policy.adminAuthorized || !c.policy.currentProcessCannotWritePolicy ||
         c.policy.mode==rules::Mode::Preview)
-        return QStringLiteral("Retention: %1 days | preview only").arg(c.policy.days);
-    if (c.policy.mode==rules::Mode::FixtureDelete)
-        return QStringLiteral("Retention: %1 days | synthetic test files only").arg(c.policy.days);
-    return QStringLiteral("Retention: %1 days | authorized automatic cleanup").arg(c.policy.days);
+        return QStringLiteral("Routine retention: %1 days when enabled by IT. Automatic cleanup is off.").arg(c.policy.days);
+    return QStringLiteral("Routine backups are retained for %1 days. Protected recordings are kept until released.").arg(c.policy.days);
 }
 struct Observation {
     QString creation, rootId, folderId, directoryId;
@@ -159,7 +154,8 @@ inline Observation observe(const QString &root,const QString &dir,const QString 
 }
 inline bool completeManifest(const QJsonObject &m,const QString &id) {
     return m.value(QStringLiteral("schema")).toInt(-1)==2 &&
-        m.value(QStringLiteral("createdBy")).toString()==QStringLiteral("TribuCast OBS retention pilot") &&
+        (m.value(QStringLiteral("createdBy")).toString()==QStringLiteral("TribuCast OBS retention pilot") ||
+         m.value(QStringLiteral("createdBy")).toString()==QStringLiteral("TribuCast OBS backup")) &&
         m.value(QStringLiteral("recordingId")).toString()==id &&
         m.value(QStringLiteral("file")).toString()==QString::fromLatin1(MediaName) &&
         m.value(QStringLiteral("state")).toString()==QStringLiteral("complete") &&
@@ -168,7 +164,7 @@ inline bool completeManifest(const QJsonObject &m,const QString &id) {
         m.value(QStringLiteral("protected")).isBool() &&
         m.value(QStringLiteral("manualProtect")).isBool() &&
         (!m.value(QStringLiteral("manualProtect")).toBool() || m.value(QStringLiteral("protected")).toBool()) &&
-        m.value(QStringLiteral("fixture")).isBool();
+        m.value(QStringLiteral("fixture")).isBool() && !m.value(QStringLiteral("fixture")).toBool();
 }
 inline qint64 completionSeconds(const QJsonObject &m) {
     const auto start=QDateTime::fromString(m.value(QStringLiteral("startedUtc")).toString(),Qt::ISODateWithMs);
@@ -204,7 +200,7 @@ inline QJsonObject proofObject(const QString &id,const QString &rootId,const QSt
     };
 }
 // Called only by the recorder after its own clean finalization while it holds
-// the root recording lock; or by the explicit synthetic fixture generator.
+// the root recording lock.
 inline bool seal(const QString &root,const QString &dir,const QString &id,const Observation &initial) {
     if (!initial.valid() || !validRunPath(root,dir,id)) return false;
     win::PinChain rp(root),fp(folder(root)),dp(dir);
@@ -263,7 +259,7 @@ inline bool sameConfig(const Config &a,const Config &b) {
         a.policy.mode==b.policy.mode && a.policy.days==b.policy.days &&
         a.policy.adminAuthorized==b.policy.adminAuthorized &&
         a.policy.currentProcessCannotWritePolicy==b.policy.currentProcessCannotWritePolicy &&
-        a.testMode==b.testMode && a.policy.testRoot==b.policy.testRoot;
+        a.policy.testRoot==b.policy.testRoot && a.releaseAllowed==b.releaseAllowed;
 }
 
 inline Result scan(const Config &cfg,bool forcePreview,const std::atomic<bool> &cancel) {
@@ -364,7 +360,7 @@ inline QString changeProtection(const Config &cfg,const QString &selected,bool r
     if (proof.isEmpty()) {
         if (!release && newFile(child(dir,PendingHold),QByteArray("Protection requested; authentication failed. Keep.\n")))
             return QStringLiteral("Protection held conservatively; SCI must review the pending marker.");
-        return QStringLiteral("Cannot authenticate protection change. Disable deletion and preserve manually; notify SCI.");
+        return QStringLiteral("Cannot authenticate protection change. Ask IT to disable deletion and preserve the recording; notify SCI.");
     }
     // In case of crash between the two replacements, the hash will disagree
     // and the entry is permanently ineligible unless investigated by SCI.
@@ -372,59 +368,18 @@ inline QString changeProtection(const Config &cfg,const QString &selected,bool r
     if (!replaceSidecar(child(dir,ReceiptName),proof) || !replaceSidecar(child(dir,ManifestName),bytes)) {
         if (!release) newFile(child(dir,PendingHold),QByteArray("Protection requested; transaction failed. Keep.\n"));
         audit(ctx.base,id,QStringLiteral("protection-change-failed"),QStringLiteral("Metadata transaction incomplete; keep"));
-        return QStringLiteral("Protection update did not complete. Disable deletion, preserve the recording and notify SCI.");
+        return QStringLiteral("Protection update did not complete. Ask IT to disable deletion and preserve the recording; notify SCI.");
     }
     audit(ctx.base,id,release?QStringLiteral("released"):QStringLiteral("protected"),QStringLiteral("Explicit operator action"));
     return release?QStringLiteral("Protection released. Normal retention may apply on a future authorized cleanup.")
                   :QStringLiteral("Recording protected. Automatic cleanup will keep it.");
 }
 
-// Synthetic fixtures never use, rename, backdate or modify an existing video.
-// Only allowed by administrator policy in a dedicated test root, in preview.
-inline QString fixtures(const Config &cfg) {
-    if (!cfg.valid || !cfg.testMode || cfg.policy.mode!=rules::Mode::Preview ||
-        !cfg.policy.currentProcessCannotWritePolicy)
-        return QStringLiteral("Fixture generation requires administrator-enabled test root and preview mode.");
-    Context ctx(cfg.root,true);
-    if (!ctx.okay) return QStringLiteral("Cannot lock the dedicated test directory.");
-    int made=0;
-    const auto now=QDateTime::currentDateTimeUtc();
-    for (int i=0;i<4;++i) {
-        const bool held=i==1 || i==3;
-        const bool incomplete=i==3;
-        const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
-        const auto name=QStringLiteral("backup-")+id;
-        const auto dir=QDir(ctx.base).filePath(name);
-        const auto end=i==2?now:now.addDays(-int(cfg.policy.days)-1);
-        if (!QDir(ctx.base).mkdir(name)) continue;
-        win::PinChain pin(dir);
-        if (!pin) continue;
-        if (!newFile(child(dir,MediaName),QByteArray("TRIBUCAST SYNTHETIC TEST ONLY; NOT VIDEO.\n"))) continue;
-        const QJsonObject manifest{
-            {QStringLiteral("schema"),2},{QStringLiteral("createdBy"),QStringLiteral("TribuCast OBS retention pilot")},
-            {QStringLiteral("recordingId"),id},{QStringLiteral("file"),QString::fromLatin1(MediaName)},
-            {QStringLiteral("state"),incomplete?QStringLiteral("interrupted_or_uncertain"):QStringLiteral("complete")},
-            {QStringLiteral("startedUtc"),end.addSecs(-60).toString(Qt::ISODateWithMs)},
-            {QStringLiteral("completedUtc"),end.toString(Qt::ISODateWithMs)},
-            {QStringLiteral("protected"),held},{QStringLiteral("manualProtect"),held},
-            {QStringLiteral("retentionManaged"),!incomplete},{QStringLiteral("fixture"),true},
-            {QStringLiteral("reason"),QStringLiteral("Synthetic test fixture; not a service")}
-        };
-        if (!newFile(child(dir,ManifestName),json(manifest))) continue;
-        if (!incomplete && !seal(ctx.root,dir,id,observe(ctx.root,dir,id))) continue;
-        audit(ctx.base,id,QStringLiteral("fixture-created"),QStringLiteral("Synthetic data only"));
-        ++made;
-    }
-    const auto unrelated=QDir(ctx.base).filePath(QStringLiteral("unrelated-")+QUuid::createUuid().toString(QUuid::WithoutBraces)+QStringLiteral(".txt"));
-    newFile(unrelated,QByteArray("Unrelated synthetic sentinel. Must remain.\n"));
-    return QStringLiteral("Created %1 of 4 synthetic cases (aged, protected, fresh, incomplete) and attempted an unrelated sentinel. Preview before deletion.").arg(made);
-}
 #else
 inline Observation observe(const QString &,const QString &,const QString &) { return {}; }
 inline bool seal(const QString &,const QString &,const QString &,const Observation &) { return false; }
 inline Result scan(const Config &,bool,const std::atomic<bool> &) { Result r; r.state=QStringLiteral("Windows NTFS retention only; kept all files."); return r; }
-inline QString changeProtection(const Config &,const QString &,bool) { return QStringLiteral("Windows-only pilot."); }
-inline QString fixtures(const Config &) { return QStringLiteral("Windows-only pilot."); }
+inline QString changeProtection(const Config &,const QString &,bool) { return QStringLiteral("Backup protection is available on Windows only."); }
 #endif
 
 // Worker performs a bounded scan off the GUI thread, with no OBS API calls.

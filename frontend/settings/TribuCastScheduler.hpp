@@ -4,17 +4,16 @@
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <util/config-file.h>
-#include <QAction>
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QDateTimeEdit>
 #include <QFormLayout>
 #include <QGroupBox>
-#include <QInputDialog>
 #include <QAbstractScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QLabel>
+#include <QList>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
@@ -84,9 +83,6 @@ class Scheduler final : public QObject {
     QDateTime startAt, stopAt, requestAt;
     QByteArray destination;
     QString message = tr("Not activated");
-    QPointer<QAction> cancelAction;
-    QPointer<QAction> extendAction;
-    QPointer<QAction> quickExtendAction;
     QPointer<QWidget> settingsDialog;
     bool streamBusy = false;
     bool exiting = false;
@@ -94,13 +90,6 @@ class Scheduler final : public QObject {
     void setMessage(const QString &text)
     {
         message = text;
-        if (cancelAction)
-            cancelAction->setEnabled(state != State::Idle);
-        const bool canExtend = !exiting && state == State::Running;
-        if (extendAction)
-            extendAction->setEnabled(canExtend);
-        if (quickExtendAction)
-            quickExtendAction->setEnabled(canExtend);
     }
 
     QString runningMessage() const
@@ -225,46 +214,6 @@ class Scheduler final : public QObject {
         poll.setInterval(500);
         connect(&poll, &QTimer::timeout, this, [this] { tick(); });
         obs_frontend_add_event_callback(onEvent, this);
-        cancelAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(
-            "TribuCast: Cancel automatic schedule"));
-        if (cancelAction) {
-            cancelAction->setEnabled(false);
-            connect(cancelAction.data(), &QAction::triggered, this, [this] {
-                cancel();
-            });
-        }
-        auto *statusAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(
-            "TribuCast: Schedule status"));
-        if (statusAction) {
-            connect(statusAction, &QAction::triggered, this, [this] {
-                QMessageBox::information(nullptr, tr("TribuCast schedule"), status());
-            });
-        }
-        // OBS disables the Stream settings page while live. Keep extension
-        // controls in Tools, available without modifying the streaming output.
-        quickExtendAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(
-            "TribuCast: Extend broadcast by 15 minutes"));
-        if (quickExtendAction) {
-            quickExtendAction->setEnabled(false);
-            connect(quickExtendAction.data(), &QAction::triggered, this, [this] {
-                extendAndReport(15);
-            });
-        }
-        extendAction = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(
-            "TribuCast: Extend broadcast..."));
-        if (extendAction) {
-            extendAction->setEnabled(false);
-            connect(extendAction.data(), &QAction::triggered, this, [this] {
-                bool ok = false;
-                const int minutes = QInputDialog::getInt(
-                    static_cast<QWidget *>(obs_frontend_get_main_window()),
-                    tr("Extend TribuCast broadcast"),
-                    tr("Minutes to add to the scheduled stop time:"),
-                    15, 1, 1440, 1, &ok);
-                if (ok)
-                    extendAndReport(minutes);
-            });
-        }
         poll.start();
     }
 
@@ -335,16 +284,6 @@ public:
         return {};
     }
 
-    void extendAndReport(int minutes)
-    {
-        const auto error = extendByMinutes(minutes);
-        auto *parent = static_cast<QWidget *>(obs_frontend_get_main_window());
-        if (!error.isEmpty())
-            QMessageBox::warning(parent, tr("TribuCast schedule"), error);
-        else
-            QMessageBox::information(parent, tr("TribuCast schedule"), status());
-    }
-
     void cancel()
     {
         // Never stop the stream just because its schedule is canceled.
@@ -390,22 +329,20 @@ public:
     }
 };
 
-// Temporarily retain just the scheduler's widget ancestry. Disabling a parent
-// widget would disable the scheduler too; disabling its sibling branches
-// leaves the destination and all other stream settings locked while live.
+// Preserve the native Stream page lock except for the TribuCast-only
+// scheduler, read-only guide and backup controls. Each control still checks
+// its own live-state eligibility; never unlock the destination fields.
 inline void setStreamPageLiveAccess(QWidget *page, QWidget *panel,
                                     bool streamActive, bool isTribuCast)
 {
     if (!page)
         return;
-    // Undo only locks that we applied, not pre-existing OBS widget states.
     for (auto *widget : page->findChildren<QWidget *>()) {
         if (widget->property("tribucastLiveLocked").toBool()) {
             widget->setProperty("tribucastLiveLocked", false);
             widget->setEnabled(true);
         }
     }
-
     if (!streamActive) {
         page->setEnabled(true);
         return;
@@ -414,31 +351,45 @@ inline void setStreamPageLiveAccess(QWidget *page, QWidget *panel,
         page->setEnabled(false);
         return;
     }
+    QList<QWidget *> allowed{panel};
+    for (const auto *name : {"tribucastBackupRecording", "tribucastQuickGuide"}) {
+        if (auto *w = page->findChild<QWidget *>(QString::fromLatin1(name)))
+            allowed.append(w);
+    }
     page->setEnabled(true);
-    for (auto *branch = panel; branch != page; branch = branch->parentWidget()) {
-        auto *parent = branch->parentWidget();
-        if (!parent) {
-            page->setEnabled(false);
-            return;
-        }
-        auto *scrollArea = qobject_cast<QAbstractScrollArea *>(parent);
-        for (auto *sibling : parent->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
-            if (sibling == branch || sibling->isWindow())
-                continue;
-            // Keep the scroll area's bars usable to reach the scheduler.
-            if (scrollArea &&
-                (sibling == scrollArea->horizontalScrollBar() ||
-                 sibling == scrollArea->verticalScrollBar() ||
-                 sibling->isAncestorOf(scrollArea->horizontalScrollBar()) ||
-                 sibling->isAncestorOf(scrollArea->verticalScrollBar())))
-                continue;
-            if (!sibling->testAttribute(Qt::WA_ForceDisabled)) {
-                sibling->setProperty("tribucastLiveLocked", true);
-                sibling->setEnabled(false);
+    // Keep each permitted panel and the ancestors needed to reach it enabled.
+    // All other widget branches remain locked, including native destination
+    // controls. Never enable a widget already disabled by OBS itself.
+    for (auto *permitted : allowed) {
+        for (auto *branch = permitted; branch != page; branch = branch->parentWidget()) {
+            auto *parent = branch->parentWidget();
+            if (!parent) {
+                page->setEnabled(false);
+                return;
+            }
+            auto *scrollArea = qobject_cast<QAbstractScrollArea *>(parent);
+            for (auto *sibling : parent->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (sibling == branch || sibling->isWindow()) continue;
+                bool keep = false;
+                for (auto *w : allowed) {
+                    if (sibling == w || sibling->isAncestorOf(w)) {
+                        keep = true;
+                        break;
+                    }
+                }
+                if (keep) continue;
+                if (scrollArea &&
+                    (sibling == scrollArea->horizontalScrollBar() ||
+                     sibling == scrollArea->verticalScrollBar() ||
+                     sibling->isAncestorOf(scrollArea->horizontalScrollBar()) ||
+                     sibling->isAncestorOf(scrollArea->verticalScrollBar()))) continue;
+                if (!sibling->testAttribute(Qt::WA_ForceDisabled)) {
+                    sibling->setProperty("tribucastLiveLocked", true);
+                    sibling->setEnabled(false);
+                }
             }
         }
     }
-    // Fail closed if a different OBS widget hierarchy still blocks the panel.
     if (!panel->isEnabled())
         page->setEnabled(false);
 }
@@ -473,7 +424,7 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
     form->addRow(tr("Stop (local time)"), stop);
     layout->addLayout(form);
     auto *hint = new QLabel(tr("Verify the Gipfy for this service, click Apply, then activate the schedule. "
-                               "Keep OBS open and the computer awake. While live, add time here or use Tools > TribuCast. "
+                               "Keep OBS open and the computer awake. While live, add time here. "
                                "Use OBS's normal controls for manual broadcasts."),
                             group);
     hint->setWordWrap(true);
@@ -506,8 +457,8 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
     extensionLayout->addWidget(extend, 1);
     layout->addWidget(extensionRow);
 
-    // Synchronize the date/time display when an extension succeeds in either
-    // this panel or the Tools menu. Live controls never re-arm the scheduler.
+    // Synchronize the displayed stop time when an extension succeeds.
+    // Live controls never re-arm the scheduler.
     auto refreshControls = [=, &scheduler] {
         const bool canArm = scheduler.canArm();
         const bool canExtend = scheduler.canExtend();
