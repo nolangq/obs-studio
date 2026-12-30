@@ -2,6 +2,9 @@
 #pragma once
 
 #include "TribuCastBackupPolicy.hpp"
+#include "TribuCastRetention.hpp"
+#include <QFileDialog>
+#include <QMessageBox>
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <util/config-file.h>
@@ -39,9 +42,10 @@
 // Recording-output pilot: one independent file output, no changes to OBS's
 // normal recording, schedule, encoder configuration, or streaming controls.
 // All controller mutations run on the OBS GUI thread. Output callbacks only
-// publish atomics. No video is ever deleted by this code.
+// publish atomics. Retention is a separate, administrator-gated worker.
 namespace tribucast_backup_recording {
 namespace rules = tribucast_backup_policy;
+namespace retention = tribucast_retention;
 inline constexpr int Unknown = (std::numeric_limits<int>::min)();
 inline constexpr const char *ProfileSection = "TribuCastBackup";
 inline QString nowUtc() { return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); }
@@ -191,6 +195,7 @@ struct Journal {
     QString id, dir, root, started, ended, state, reason;
     bool protectedRecording = true;
     bool manual = false;
+    bool retentionManaged = false;
     QString file() const { return QDir(dir).filePath(QStringLiteral("recording.mkv")); }
     QString manifest() const { return QDir(dir).filePath(QStringLiteral("backup.json")); }
     bool exists() const { return !id.isEmpty(); }
@@ -199,13 +204,13 @@ struct Journal {
         const QString path = manifest();
         if (QFileInfo::exists(path) && !safeRegularFile(path)) return false;
         QJsonObject j{
-            {QStringLiteral("schema"), 1}, {QStringLiteral("recordingId"), id},
-            {QStringLiteral("createdBy"), QStringLiteral("TribuCast OBS backup pilot")},
+            {QStringLiteral("schema"), 2}, {QStringLiteral("recordingId"), id},
+            {QStringLiteral("createdBy"), QStringLiteral("TribuCast OBS retention pilot")},
             {QStringLiteral("file"), QStringLiteral("recording.mkv")},
             {QStringLiteral("state"), state}, {QStringLiteral("startedUtc"), started},
             {QStringLiteral("completedUtc"), ended}, {QStringLiteral("protected"), protectedRecording},
             {QStringLiteral("manualProtect"), manual}, {QStringLiteral("reason"), reason},
-            {QStringLiteral("automaticDeletionEligible"), false}
+            {QStringLiteral("retentionManaged"), retentionManaged}, {QStringLiteral("fixture"), false}
         };
         QSaveFile f(path);
         f.setDirectWriteFallback(false);
@@ -217,7 +222,10 @@ struct Journal {
 };
 
 class Controller {
-    QTimer timer;
+    QTimer timer, deferred;
+    QElapsedTimer deferClock;
+    bool pendingStart = false;
+    retention::Observation ownership;
     QElapsedTimer spaceClock;
     QElapsedTimer stopClock;
     QElapsedTimer startClock;
@@ -280,14 +288,21 @@ class Controller {
         journal.state = completion.complete() ? QStringLiteral("complete") : QStringLiteral("interrupted_or_uncertain");
         journal.ended = nowUtc(); // time observed finalization, not cloud VOD confirmation
         journal.protectedRecording = completion.protectedRecording();
-        if (!journal.write()) {
+        journal.retentionManaged = completion.complete() && ownership.valid();
+        const bool saved = journal.write();
+        const bool sealed = saved && journal.retentionManaged &&
+            retention::seal(journal.root, journal.dir, journal.id, ownership);
+        if (!sealed) {
+            journal.retentionManaged = false;
             journal.protectedRecording = true;
-            journal.reason = QStringLiteral("Manifest finalization failed; treat as uncertain.");
-            notify(QStringLiteral("Backup recording manifest could not be finalized. Preserve the file and notify SCI."), true);
+            if (journal.reason.isEmpty())
+                journal.reason = QStringLiteral("Ownership or clean completion not verified");
+            journal.write(); // missing/mismatched receipt also independently prevents deletion
+            notify(QStringLiteral("Backup retained and excluded from cleanup: clean completion or ownership not verified."), true);
         } else if (journal.protectedRecording) {
             notify(QStringLiteral("Backup recording protected. Notify your TribuCast monitor if recovery is needed."), true);
         } else {
-            notify(QStringLiteral("TribuCast backup recording finalized. Retained locally; automatic deletion disabled."));
+            notify(QStringLiteral("TribuCast backup finalized. Verified; administrator retention policy applies."));
         }
         last = journal;
         journal = Journal{};
@@ -333,6 +348,19 @@ public:
     Controller() {
         timer.setInterval(1000);
         QObject::connect(&timer, &QTimer::timeout, &timer, [this] { tick(); });
+        deferred.setInterval(200);
+        QObject::connect(&deferred, &QTimer::timeout, &deferred, [this] {
+            if (!pendingStart || shutdownDone || !obs_frontend_streaming_active()) {
+                pendingStart = false; deferred.stop(); return;
+            }
+            if (!retention::worker().running()) {
+                pendingStart = false; deferred.stop(); begin(); return;
+            }
+            if (deferClock.elapsed() > 8000) {
+                pendingStart = false; deferred.stop(); eventOpen = true;
+                notify(QStringLiteral("Backup Recording Unavailable: retention lock did not clear. Livestream continues; notify your monitor."), true);
+            }
+        });
     }
     bool busy() const { return journal.exists(); }
     const QString &message() const { return status; }
@@ -343,6 +371,19 @@ public:
 
     void begin() {
         if (shutdownDone || eventOpen) return;
+        if (retention::worker().running() && !busy() && optedIn()) {
+            auto *out = obs_frontend_get_streaming_output();
+            const bool selected = out && selectedTribuCast(obs_output_get_service(out));
+            if (out) obs_output_release(out);
+            if (selected) {
+                retention::worker().cancel();
+                if (!pendingStart) {
+                    pendingStart = true; deferClock.start(); deferred.start();
+                    notify(QStringLiteral("Waiting briefly for retention check to release the backup directory."));
+                }
+                return;
+            }
+        }
         eventOpen = true; // prevent repeated STARTED events during reconnect
         if (busy()) {
             notify(QStringLiteral("Backup Recording Unavailable: previous backup is still finalizing. Livestream continues."), true);
@@ -417,6 +458,7 @@ public:
             return;
         }
         journal = Journal{};
+        ownership = retention::Observation{};
         journal.id = id; journal.dir = dir; journal.root = root;
         journal.started = nowUtc(); journal.state = QStringLiteral("starting");
         completion = rules::Completion{};
@@ -464,10 +506,12 @@ public:
     }
 
     void streamStopping() {
+        pendingStart = false; deferred.stop();
         if (journal.exists() && !streamEnded)
             stopBackup(QStringLiteral("Stream stopping"), false);
     }
     void streamStopped() {
+        pendingStart = false; deferred.stop();
         eventOpen = false;
         if (!journal.exists() || streamEnded) return;
         streamEnded = true;
@@ -489,6 +533,8 @@ public:
 
     void tick() {
         if (!journal.exists() || shutdownDone) return;
+        if (backup && !stopping && obs_output_active(backup) && !ownership.valid())
+            ownership = retention::observe(journal.root, journal.dir, journal.id);
         if (streamFlags.interrupted.load() && !completion.interruption) {
             completion.interruption = true;
             const bool saved = mark(QStringLiteral("Streaming reconnect detected"), false);
@@ -531,19 +577,8 @@ public:
             const bool saved = mark(QStringLiteral("Protected by operator"), false);
             notify(saved ? QStringLiteral("Current backup marked protected.")
                          : QStringLiteral("Could not save protection marker; preserve manually."), !saved);
-        } else if (last.exists() && safeRegularFile(last.manifest())) {
-            QFile f(last.manifest());
-            if (!f.open(QIODevice::ReadOnly) || f.size() > 16384) return;
-            const auto existing = QJsonDocument::fromJson(f.readAll()).object();
-            f.close();
-            if (existing.value(QStringLiteral("recordingId")).toString() != last.id) {
-                notify(QStringLiteral("Cannot establish the last backup's manifest identity; preserve manually."), true);
-                return;
-            }
-            last.manual = true; last.protectedRecording = true;
-            if (last.reason.isEmpty()) last.reason = QStringLiteral("Protected by operator");
-            notify(last.write() ? QStringLiteral("Last backup marked protected.")
-                                : QStringLiteral("Could not mark last backup; preserve manually."), true);
+        } else if (last.exists()) {
+            notify(retention::changeProtection(retention::config(), last.file(), false), true);
         } else {
             notify(QStringLiteral("No current or last automatic backup is available in this OBS session."));
         }
@@ -567,6 +602,7 @@ public:
     void shutdown() {
         if (shutdownDone) return;
         shutdownDone = true;
+        pendingStart = false; deferred.stop();
         timer.stop();
         if (journal.exists()) {
             journal.protectedRecording = true;
@@ -591,6 +627,36 @@ inline Controller &controller() {
     static Controller *c = new Controller;
     return *c;
 }
+inline QWidget *retentionParent() {
+    return static_cast<QWidget *>(obs_frontend_get_main_window());
+}
+inline void retentionMessage(const QString &message) {
+    QMessageBox::information(retentionParent(), QStringLiteral("TribuCast retention"), message);
+}
+inline bool retentionIdle() {
+    return !controller().isShutDown() && !controller().busy() &&
+        !obs_frontend_streaming_active() && !retention::worker().running();
+}
+inline void pickHistorical(bool release) {
+    if (!retentionIdle()) { retentionMessage(QStringLiteral("Wait until broadcast, backup and retention checks are idle.")); return; }
+    auto cfg = retention::config();
+    if (!cfg.valid || (release && !cfg.releaseAllowed)) {
+        retentionMessage(QStringLiteral("Administrator policy or release authorization is missing.")); return;
+    }
+    const auto path = QFileDialog::getOpenFileName(retentionParent(),
+        release ? QStringLiteral("Release protection on a verified backup") : QStringLiteral("Protect a historical backup"),
+        retention::folder(cfg.root), QStringLiteral("Backup recordings (recording.mkv)"));
+    if (path.isEmpty()) return;
+    if (release && QMessageBox::question(retentionParent(), QStringLiteral("Release protection"),
+        QStringLiteral("Releasing protection permits future authorized cleanup when the recording is old enough. Continue?"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    if (!retentionIdle()) { retentionMessage(QStringLiteral("Broadcast or retention activity began; no change made.")); return; }
+    retentionMessage(retention::changeProtection(retention::config(), path, release));
+}
+inline void addRetentionAction(const char *name, std::function<void()> fn) {
+    auto *a = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(name));
+    if (a) QObject::connect(a, &QAction::triggered, a, [fn=std::move(fn)] { fn(); });
+}
 inline void onFrontendEvent(enum obs_frontend_event event) {
     try {
     switch (event) {
@@ -598,6 +664,27 @@ inline void onFrontendEvent(enum obs_frontend_event event) {
         // Tools action remains available while the Stream Settings page is disabled.
         auto *action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction("TribuCast: Protect current / last backup"));
         if (action) QObject::connect(action, &QAction::triggered, action, [] { controller().protect(); });
+        retention::worker().setReporter([](const QString &message) {
+            blog(LOG_INFO, "[TribuCast retention] %s", message.toUtf8().constData());
+            if (auto *w = qobject_cast<QMainWindow *>(retentionParent()))
+                w->statusBar()->showMessage(message, 15000);
+        });
+        addRetentionAction("TribuCast: Preview retention cleanup", [] {
+            if (!retentionIdle()) { retentionMessage(QStringLiteral("Wait until OBS and retention are idle.")); return; }
+            retention::worker().start(true);
+        });
+        addRetentionAction("TribuCast: Protect historical backup", [] { pickHistorical(false); });
+        addRetentionAction("TribuCast: Release backup protection", [] { pickHistorical(true); });
+        addRetentionAction("TribuCast: Create synthetic retention test files", [] {
+            if (!retentionIdle()) { retentionMessage(QStringLiteral("Wait until OBS and retention are idle.")); return; }
+            retentionMessage(retention::fixtures(retention::config()));
+        });
+        retention::worker().start(false);
+        break;
+    }
+    case OBS_FRONTEND_EVENT_STREAMING_STARTING: {
+        const bool selected = selectedTribuCast(obs_frontend_get_streaming_service());
+        if (selected && !controller().busy()) retention::worker().start(false);
         break;
     }
     case OBS_FRONTEND_EVENT_STREAMING_STARTED: controller().begin(); break;
@@ -605,7 +692,7 @@ inline void onFrontendEvent(enum obs_frontend_event event) {
     case OBS_FRONTEND_EVENT_STREAMING_STOPPED: controller().streamStopped(); break;
     case OBS_FRONTEND_EVENT_RECORDING_STARTING: controller().manualRecordingStarting(); break;
     case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
-    case OBS_FRONTEND_EVENT_EXIT: controller().shutdown(); break;
+    case OBS_FRONTEND_EVENT_EXIT: retention::worker().shutdown(); controller().shutdown(); break;
     default: break;
     }
     } catch (...) {
@@ -629,7 +716,8 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
     location->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto *toggle = new QPushButton(group);
     auto *protect = new QPushButton(QStringLiteral("Protect current / last backup"), group);
-    auto *notice = new QLabel(QStringLiteral("MKV · local backup uses the stream encoder · automatic deletion disabled in this pilot."), group);
+    auto *notice = new QLabel(group);
+    notice->setTextFormat(Qt::PlainText);
     notice->setWordWrap(true);
     layout->addWidget(status); layout->addWidget(storage); layout->addWidget(location);
     layout->addWidget(toggle); layout->addWidget(protect); layout->addWidget(notice);
@@ -655,6 +743,8 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
         toggle->setText(on ? QStringLiteral("Disable automatic backup") : QStringLiteral("Enable automatic backup"));
         toggle->setEnabled(!c.busy() && !obs_frontend_streaming_active() && (on || !root.isEmpty()));
         protect->setEnabled(c.canProtect());
+        notice->setText(QStringLiteral("MKV | ") + retention::modeLabel(retention::config()) +
+                        QStringLiteral("\n") + retention::worker().message());
     };
     QObject::connect(toggle, &QPushButton::clicked, group, [=] { controller().toggle(); refresh(); });
     QObject::connect(protect, &QPushButton::clicked, group, [=] { controller().protect(); refresh(); });
