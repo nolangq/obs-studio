@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "TribuCastDisclosure.hpp"
 #include <QComboBox>
 #include <QFrame>
 #include <QFont>
@@ -64,47 +65,23 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
 {
     auto *guide = new QFrame(parent);
     guide->setObjectName(QString::fromLatin1(ObjectName));
-    guide->setFrameShape(QFrame::StyledPanel);
-    guide->setFrameShadow(QFrame::Plain);
-    guide->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
-
-    auto *layout = new QVBoxLayout(guide);
-    layout->setContentsMargins(9, 6, 9, 7);
-    layout->setSpacing(4);
-
-    auto *headingRow = new QHBoxLayout;
-    headingRow->setContentsMargins(0, 0, 0, 0);
-    headingRow->setSpacing(6);
-    headingRow->addWidget(text(guide, QStringLiteral("TribuCast quick guide"), true), 1);
-
-    auto *toggle = new QToolButton(guide);
-    toggle->setObjectName(QStringLiteral("tribucastGuideDetailsToggle"));
-    toggle->setCheckable(true);
-    toggle->setChecked(false);
-    toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    toggle->setArrowType(Qt::RightArrow);
-    toggle->setText(QStringLiteral("Show scenarios"));
-    toggle->setAccessibleName(QStringLiteral("Show broadcast scenarios"));
-    toggle->setToolTip(QStringLiteral("Expand or collapse the TribuCast help"));
-    headingRow->addWidget(toggle);
-    layout->addLayout(headingRow);
-
-    // Keep the everyday workflow visible even when scenarios are collapsed.
-    // Use plain text and native Qt styling; no credentials or dynamic data.
-    auto *summary = text(guide,
-        QStringLiteral("Before each broadcast: Verify Server A/B and the Stream Security Code. "
-                       "Set High priority, check that automatic backup is enabled, and click Apply. "
-                       "Set start/stop times, Activate schedule, then close Settings. "
-                       "If recovery is needed, protect the backup here."));
-    layout->addWidget(summary);
-
-    auto *details = new QWidget(guide);
+    guide->setFrameShape(QFrame::NoFrame);
+    // Escape the ampersand to display it literally in a Qt button.
+    auto section = tribucast_disclosure::make(guide,
+        QStringLiteral("TribuCast Quick Guide && System Requirements"),
+        QStringLiteral("tribucastGuideDetailsToggle"));
+    auto *details = section.body;
+    auto *detailsLayout = section.layout;
     details->setObjectName(QStringLiteral("tribucastQuickGuideDetails"));
-    details->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
-    auto *detailsLayout = new QVBoxLayout(details);
-    detailsLayout->setContentsMargins(0, 3, 0, 1);
-    detailsLayout->setSpacing(4);
 
+    addScenario(detailsLayout, details, QStringLiteral("Before each broadcast"),
+        QStringLiteral("Select Server A/B and verify the Stream Security Code. Set High priority, "
+                       "check that automatic backup is enabled, and click Apply. Open the scheduler, "
+                       "set start/stop times, Activate schedule, then close Settings."));
+    addScenario(detailsLayout, details, QStringLiteral("System requirements"),
+        QStringLiteral("16 GB system memory\n"
+                       "Wired internet connection with more than 10 Mbps upload speed\n"
+                       "Running additional applications simultaneously is not advised without additional memory."));
     addScenario(detailsLayout, details, QStringLiteral("Before the service"),
         QStringLiteral("Use the security code for this service, not a previous event. "
                        "If you need the code, select Get My Stream Security Code. "
@@ -115,7 +92,7 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
                        "Start Streaming or Stop Streaming in the main OBS window. Verify the live status. "
                        "Cancel schedule alone does not stop a live broadcast."));
     addScenario(detailsLayout, details, QStringLiteral("Service is running longer"),
-        QStringLiteral("In Stream Settings, choose the additional minutes and click Extend broadcast "
+        QStringLiteral("In Stream Settings, open the broadcast scheduler, choose additional minutes and click Extend broadcast "
                        "before the scheduled stop time. Confirm the updated stop time; do not stop and restart streaming."));
     addScenario(detailsLayout, details, QStringLiteral("Internet interruption"),
         QStringLiteral("Keep OBS open and allow automatic reconnect. Check the stream status and notify "
@@ -123,7 +100,7 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
                        "verify its status. Do not start a second broadcast."));
     addScenario(detailsLayout, details, QStringLiteral("Low storage or backup warning"),
         QStringLiteral("The livestream may continue even if the automatic backup cannot start or is stopped. "
-                       "Notify your TribuCast monitor or IT. Do not manually delete or move an active backup."));
+                       "Open automatic backup to check the approved location and available storage. Notify your TribuCast monitor or IT. Do not manually delete or move an active backup."));
     addScenario(detailsLayout, details, QStringLiteral("After the service"),
         QStringLiteral("Confirm the livestream has stopped and any local backup has finalized. "
                        "If recovery may be needed, select Protect current / last backup in the automatic backup section "
@@ -133,18 +110,6 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
                        "Protected, interrupted or uncertain backups are kept. Use Protect saved backup to preserve an earlier recording before activating a new schedule. "
                        "Only release protection when your monitor or IT confirms recovery is no longer needed. "
                        "If automatic cleanup is disabled, backups remain until IT manages them."));
-
-    details->hide();
-    layout->addWidget(details);
-    QObject::connect(toggle, &QToolButton::toggled, guide,
-                     [toggle, details](bool expanded) {
-        details->setVisible(expanded);
-        toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
-        toggle->setText(expanded ? QStringLiteral("Hide scenarios")
-                                 : QStringLiteral("Show scenarios"));
-        toggle->setAccessibleName(expanded ? QStringLiteral("Hide broadcast scenarios")
-                                          : QStringLiteral("Show broadcast scenarios"));
-    });
 
     // The dialog owns these widgets and the signal connection. No timer,
     // network call, configuration write, or streaming control is introduced.

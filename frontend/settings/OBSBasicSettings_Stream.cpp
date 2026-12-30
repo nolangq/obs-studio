@@ -88,9 +88,9 @@ void OBSBasicSettings::InitStreamPage()
 
     // TribuCast-specific controls (the scheduler itself outlives Settings).
     auto *tribucastPanel = tribucast::makePanel(this, ui->server, ui->key);
-    static_cast<QLayout *>(ui->streamkeyPageLayout)->addWidget(tribucastPanel);
+    tribucast::addCompactPanel(ui->streamkeyPageLayout, tribucastPanel);
 
-    // Place the sign-in help and compact requirements notice below Destination,
+    // Place the sign-in help below Destination,
     // before the existing expanding spacer. Do not move the scheduler.
     auto *tribucastSignInHelp = new QLabel(
         tribucast::tr("Not signed in? <a href=\"https://client.tribucast.com/users/sign_in\">"
@@ -103,18 +103,6 @@ void OBSBasicSettings::InitStreamPage()
     tribucastSignInHelp->setWordWrap(true);
     tribucastSignInHelp->hide();
 
-    auto *tribucastRequirements = new QGroupBox(tribucast::tr("System Requirements"), this);
-    tribucastRequirements->setObjectName("tribucastSystemRequirements");
-    auto *requirementsLayout = new QVBoxLayout(tribucastRequirements);
-    auto *requirementsText = new QLabel(
-        tribucast::tr("16 GB system memory\n"
-                     "Wired internet connection with more than 10 Mbps upload speed\n"
-                     "Running additional applications simultaneously is not advised without additional memory."),
-        tribucastRequirements);
-    requirementsText->setTextFormat(Qt::PlainText);
-    requirementsText->setWordWrap(true);
-    requirementsLayout->addWidget(requirementsText);
-    tribucastRequirements->hide();
 
     auto *tribucastStreamLayout = ui->streamkeyPageLayout;
     int noticeIndex = tribucastStreamLayout->indexOf(tribucastPanel);
@@ -128,13 +116,12 @@ void OBSBasicSettings::InitStreamPage()
         }
     }
     tribucastStreamLayout->insertWidget(noticeIndex, tribucastSignInHelp);
-    tribucastStreamLayout->insertWidget(noticeIndex + 1, tribucastRequirements);
 
 
 #ifdef _WIN32
-    // This control is owned by the existing TribuCast scheduler group.
+    // TribuCast priority row is independent of the collapsed scheduler.
     // Merely opening Settings or selecting TribuCast must not change priority.
-    auto *priorityRow = new QWidget(tribucastPanel);
+    auto *priorityRow = new QWidget(this);
     priorityRow->setObjectName("tribucastPriorityRow");
     auto *priorityLayout = new QHBoxLayout(priorityRow);
     priorityLayout->setContentsMargins(0, 0, 0, 0);
@@ -147,9 +134,11 @@ void OBSBasicSettings::InitStreamPage()
         "OBS applies it while outputs are active."));
     priorityLayout->addWidget(priorityLabel, 1);
     priorityLayout->addWidget(priorityButton);
-    static_cast<QVBoxLayout *>(tribucastPanel->layout())->insertWidget(0, priorityRow);
+    tribucast::placePriorityBelowKey(ui->streamkeyPageLayout, priorityRow, ui->key, tribucastPanel);
+    priorityRow->hide();
 
-    const auto refreshPriority = [this, priorityLabel, priorityButton] {
+    const auto refreshPriority = [this, priorityRow, priorityLabel, priorityButton] {
+        priorityRow->setVisible(ui->service->currentText() == QStringLiteral("TribuCast"));
         config_t *cfg = App()->GetAppConfig();
         const QString saved = cfg ? QString::fromUtf8(
             config_get_string(cfg, "General", "ProcessPriority")) : QString();
@@ -208,6 +197,8 @@ void OBSBasicSettings::InitStreamPage()
     auto *priorityRefresh = new QTimer(priorityRow);
     connect(priorityRefresh, &QTimer::timeout, priorityRow, refreshPriority);
     priorityRefresh->start(500);
+    connect(ui->service, &QComboBox::currentTextChanged, priorityRow,
+            [refreshPriority](const QString &) { refreshPriority(); });
     refreshPriority();
 #endif
 
@@ -239,7 +230,7 @@ void OBSBasicSettings::InitStreamPage()
 
 	// TribuCast backup pilot panel
 	auto *backupPanel = tribucast_backup_recording::makePanel(this, ui->service);
-	static_cast<QLayout *>(ui->streamkeyPageLayout)->addWidget(backupPanel);
+	tribucast::addCompactPanel(ui->streamkeyPageLayout, backupPanel);
 	LoadServices(false);
 
 	// TribuCast quick guide: compact help above Destination.
@@ -663,11 +654,11 @@ void OBSBasicSettings::UpdateKeyLink()
 
     // Keep the existing key storage and normal service URL handling.
     const bool isTribuCast = ui->service->currentText() == QStringLiteral("TribuCast");
+    // Priority row belongs to TribuCast only.
+    tribucast::syncPriorityVisibility(this, ui->service);
     // These advisory controls belong exclusively to the TribuCast service.
     if (auto *signInHelp = findChild<QLabel *>("tribucastSignInHelp"))
         signInHelp->setVisible(isTribuCast);
-    if (auto *requirements = findChild<QGroupBox *>("tribucastSystemRequirements"))
-        requirements->setVisible(isTribuCast);
     // Hide the Stream Advanced Options group only for TribuCast.
     ui->serviceAdvancedOptionsGroupBox->setVisible(!isTribuCast);
     if (auto *panel = findChild<QGroupBox *>("tribucastScheduler"))
@@ -785,6 +776,7 @@ void OBSBasicSettings::LoadServices(bool showAll)
 	// TribuCast quick guide: service list may change with signals blocked.
 	tribucast_quickguide::sync(this, ui->service);
 	tribucast_backup_recording::sync(this, ui->service);
+	tribucast::syncPriorityVisibility(this, ui->service);
 }
 
 static inline bool is_auth_service(const std::string &service)

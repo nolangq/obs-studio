@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "TribuCastDisclosure.hpp"
 #include "TribuCastBackupPolicy.hpp"
 #include "TribuCastRetention.hpp"
 #include <QFileDialog>
@@ -230,9 +231,11 @@ class Controller {
     rules::Bytes measured;
     bool eventOpen = false, streamEnded = false, stopping = false, forced = false;
     bool warning = false, shutdownDone = false;
+    bool statusWarning = false;
 
     void notify(const QString &text, bool warn = false) {
         status = text;
+        statusWarning = warn;
         const QByteArray msg = text.toUtf8();
         blog(warn ? LOG_WARNING : LOG_INFO, "[TribuCast backup] %s", msg.constData());
     }
@@ -352,6 +355,7 @@ public:
     }
     bool busy() const { return journal.exists(); }
     const QString &message() const { return status; }
+    bool needsAttention() const { return statusWarning; }
     bool isShutDown() const { return shutdownDone; }
     bool canProtect() const { return journal.exists() || last.exists(); }
     QString path() const { return journal.exists() ? journal.file() : last.exists() ? last.file() : QString{}; }
@@ -673,28 +677,33 @@ inline void sync(QWidget *settings, QComboBox *service) {
         p->setVisible(service->currentText() == QStringLiteral("TribuCast"));
 }
 inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
-    auto *group = new QGroupBox(QStringLiteral("TribuCast automatic backup"), parent);
+    auto *group = new QGroupBox(parent);
     group->setObjectName(QStringLiteral("tribucastBackupRecording"));
-    auto *layout = new QVBoxLayout(group);
-    auto *status = new QLabel(group);
+    group->setFlat(true);
+    auto section = tribucast_disclosure::make(group, QStringLiteral("TribuCast automatic backup"),
+                                               QStringLiteral("tribucastBackupDisclosure"));
+    auto *layout = section.layout;
+    auto *body = section.body;
+    auto *header = section.button;
+    auto *status = new QLabel(body);
     status->setWordWrap(true);
     status->setTextFormat(Qt::PlainText);
-    auto *storage = new QLabel(group);
+    auto *storage = new QLabel(body);
     storage->setWordWrap(true);
-    auto *location = new QLabel(group);
+    auto *location = new QLabel(body);
     location->setWordWrap(true);
     location->setTextFormat(Qt::PlainText);
     location->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    auto *toggle = new QPushButton(group);
-    auto *protect = new QPushButton(QStringLiteral("Protect current / last backup"), group);
-    auto *history = new QPushButton(QStringLiteral("Protect saved backup…"), group);
-    auto *release = new QPushButton(QStringLiteral("Release protection…"), group);
+    auto *toggle = new QPushButton(body);
+    auto *protect = new QPushButton(QStringLiteral("Protect current / last backup"), body);
+    auto *history = new QPushButton(QStringLiteral("Protect saved backup…"), body);
+    auto *release = new QPushButton(QStringLiteral("Release protection…"), body);
     history->setToolTip(QStringLiteral("Select the recording.mkv for an earlier service; ask your monitor if unsure."));
     release->setToolTip(QStringLiteral("Release a verified backup only when your monitor confirms it is no longer needed."));
     auto *actions = new QHBoxLayout;
     actions->addWidget(history);
     actions->addWidget(release);
-    auto *notice = new QLabel(group);
+    auto *notice = new QLabel(body);
     notice->setTextFormat(Qt::PlainText);
     notice->setWordWrap(true);
     layout->addWidget(status); layout->addWidget(storage); layout->addWidget(location);
@@ -710,22 +719,48 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
         const auto a = readAdmin();
         const auto root = approvedRoot(a);
         const bool on = optedIn();
-        status->setText((root.isEmpty() ? QStringLiteral("Administrator approval/location required. ")
-                                        : on ? QStringLiteral("Enabled. ") : QStringLiteral("Disabled. ")) + c.message());
+        if (root.isEmpty()) {
+            // An unapproved/missing directory is not a usable recording drive.
+            // Don't guess free space from C: or another volume.
+            const QString reason = a.root.isEmpty()
+                ? QStringLiteral("Backup setup required. Ask IT to approve a local recording folder.")
+                : !a.policy.allowed
+                    ? QStringLiteral("Automatic backup is not authorized by IT. Contact IT if needed.")
+                    : QStringLiteral("The approved recording folder is missing or unavailable. Contact IT.");
+            status->setText(c.busy() ? reason + QStringLiteral(" ") + c.message() : reason);
+        } else {
+            status->setText((on ? QStringLiteral("Enabled. ") : QStringLiteral("Disabled. ")) + c.message());
+        }
         auto available = c.busy() ? c.disk() : root.isEmpty() ? rules::Bytes{} : freeBytes(root);
-        QString storageText = available ? QStringLiteral("Available storage: %1 GB")
+        const bool known = available.has_value();
+        QString storageText = known ? QStringLiteral("Available storage: %1 GB")
             .arg(double(*available) / double(rules::GB), 0, 'f', 1)
-            : QStringLiteral("Available storage: unknown");
-        if (available && !root.isEmpty()) {
+            : QStringLiteral("Storage could not be read. Contact IT.");
+        if (known && !root.isEmpty()) {
             if (!c.busy() && *available < a.policy.start)
                 storageText += QStringLiteral(" — not enough space to start a backup; notify your monitor.");
             else if (*available < a.policy.warn)
                 storageText += QStringLiteral(" — low storage; contact IT.");
         }
+        storage->setVisible(!root.isEmpty() || c.busy());
         storage->setText(storageText);
-        location->setText(c.path().isEmpty() ? (root.isEmpty() ? QStringLiteral("Location: not approved")
-            : QStringLiteral("Location: ") + QDir(root).filePath(QStringLiteral("TribuCast Backups")))
+        location->setVisible(!root.isEmpty() || !c.path().isEmpty());
+        location->setText(c.path().isEmpty() ? QStringLiteral("Location: ") +
+            QDir(root).filePath(QStringLiteral("TribuCast Backups"))
             : QStringLiteral("Current / last file: ") + c.path());
+        QString summary = QStringLiteral("TribuCast automatic backup");
+        if (root.isEmpty())
+            summary += QStringLiteral(" — IT setup required");
+        else if (!known || (on && *available < a.policy.warn) || c.needsAttention())
+            summary += QStringLiteral(" — Check backup status");
+        else if (c.busy())
+            summary += QStringLiteral(" — Active");
+        else if (on)
+            summary += QStringLiteral(" — Enabled");
+        else
+            summary += QStringLiteral(" — Disabled");
+        header->setText(summary);
+        header->setToolTip(status->text() + (storage->isHidden() ? QString{} : QStringLiteral("\n") + storageText));
         toggle->setText(on ? QStringLiteral("Disable automatic backup") : QStringLiteral("Enable automatic backup"));
         toggle->setEnabled(!c.busy() && !obs_frontend_streaming_active() && (on || !root.isEmpty()));
         protect->setEnabled(c.canProtect() && (c.busy() || retentionIdle()));
@@ -733,6 +768,7 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *service) {
         history->setEnabled(retentionPolicy.valid && retentionIdle());
         release->setVisible(retentionPolicy.valid && retentionPolicy.releaseAllowed);
         release->setEnabled(retentionPolicy.valid && retentionPolicy.releaseAllowed && retentionIdle());
+        notice->setVisible(retentionPolicy.valid && !root.isEmpty());
         notice->setText(retention::modeLabel(retentionPolicy));
     };
     QObject::connect(toggle, &QPushButton::clicked, group, [=] {
