@@ -17,6 +17,8 @@
  ******************************************************************************/
 
 #include "OBSBasicSettings.hpp"
+#include "TribuCastOptimized.hpp"
+#include <QMessageBox>
 #include "OBSHotkeyLabel.hpp"
 #include "OBSHotkeyWidget.hpp"
 
@@ -3769,6 +3771,8 @@ static void AddChangedVal(std::string &changed, const char *str)
 
 void OBSBasicSettings::SaveSettings()
 {
+	const auto tribuBeforeSave = tribucast_optimized::capture(main->Config());
+
 	if (generalChanged) {
 		SaveGeneralSettings();
 	}
@@ -3796,7 +3800,57 @@ void OBSBasicSettings::SaveSettings()
 	if (appearanceChanged) {
 		SaveAppearanceSettings();
 	}
-	if (videoChanged || advancedChanged) {
+
+	// TribuCast optimized streaming pilot: overlay only after normal settings save.
+	auto tribuResult = tribucast_optimized::transition(
+		main->Config(), tribuBeforeSave,
+		tribucast_optimized::isTribuCast(main->GetService()),
+		main->Active() || obs_video_active(), ui->simpleOutStrEncoder);
+	bool tribuReset = false;
+	if (tribuResult.changed) {
+		tribuReset = true;
+		auto resetTribuOutputs = [this]() -> bool {
+			try {
+				if (main->ResetVideo() != OBS_VIDEO_SUCCESS)
+					return false;
+				main->ResetOutputs();
+				return true;
+			} catch (...) {
+				return false;
+			}
+		};
+		bool ok = resetTribuOutputs();
+		if (!ok && tribuResult.selected && !tribuResult.encoder.isEmpty() &&
+		    tribuResult.encoder != QStringLiteral("x264") &&
+		    ui->simpleOutStrEncoder->findData(QStringLiteral("x264")) >= 0) {
+			config_set_string(main->Config(), "SimpleOutput", "StreamEncoder", "x264");
+			if (config_save_safe(main->Config(), "tmp", nullptr) == CONFIG_SUCCESS)
+				ok = resetTribuOutputs();
+			if (ok)
+				tribuResult.message = QStringLiteral("Hardware encoder setup failed. Switched to x264 superfast. Verify with a test broadcast.");
+		}
+		if (!ok) {
+			tribucast_optimized::rollback(main->Config(), tribuResult);
+			const bool saved = config_save_safe(main->Config(), "tmp", nullptr) == CONFIG_SUCCESS;
+			const bool recovered = resetTribuOutputs();
+			tribuResult.message = saved && recovered
+				? QStringLiteral("Optimization could not be initialized. Previous output settings were restored. Contact SCI before broadcasting.")
+				: QStringLiteral("Optimization could not be initialized. Recovery was not confirmed; close OBS and restore the test profile before broadcasting.");
+		}
+		// Refresh the displayed values so a second Apply cannot save stale widgets.
+		const bool wasLoading = loading;
+		loading = true;
+		LoadOutputSettings();
+		LoadVideoSettings();
+		LoadAdvancedSettings();
+		ui->ignoreRecommended->setChecked(config_get_bool(main->Config(), "Stream1", "IgnoreRecommended"));
+		loading = wasLoading;
+		blog(LOG_INFO, "TribuCast optimized pilot: output configuration refreshed");
+	}
+	if (!tribuResult.message.isEmpty())
+		QMessageBox::warning(this, QStringLiteral("TribuCast streaming"), tribuResult.message);
+
+	if (!tribuReset && (videoChanged || advancedChanged)) {
 		main->ResetVideo();
 	}
 

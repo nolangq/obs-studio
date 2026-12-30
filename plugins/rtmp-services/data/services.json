@@ -2777,7 +2777,14 @@
             ],
             "supported audio codecs": [
                 "aac"
-            ]
+            ],
+            "recommended": {
+                "keyint": 2,
+                "profile": "main",
+                "bframes": 2,
+                "max video bitrate": 1000,
+                "max audio bitrate": 96
+            }
         }
     ]
 }
