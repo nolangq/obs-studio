@@ -18,7 +18,6 @@
 ******************************************************************************/
 
 #include "OBSBasic.hpp"
-#include "../settings/TribuCastBackupRecording.hpp"
 
 #include "ui-config.h"
 
@@ -2073,8 +2072,6 @@ void OBSBasic::SetDisplayAffinity(QWindow *window)
 
 void OBSBasic::OnEvent(enum obs_frontend_event event)
 {
-	// TribuCast backup pilot lifecycle
-	tribucast_backup_recording::onFrontendEvent(event);
 
 	if (api) {
 		api->on_event(event);

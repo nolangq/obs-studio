@@ -1,7 +1,6 @@
 #include "OBSBasicSettings.hpp"
 #include "TribuCastQuickGuide.hpp"
 #include <QVBoxLayout>
-#include "TribuCastBackupRecording.hpp"
 #include <QLayout>
 #include "TribuCastScheduler.hpp"
 #include <QSignalBlocker>
@@ -127,7 +126,7 @@ void OBSBasicSettings::InitStreamPage()
     priorityLayout->setContentsMargins(0, 0, 0, 0);
     auto *priorityLabel = new QLabel(priorityRow);
     priorityLabel->setTextFormat(Qt::PlainText);
-    auto *priorityButton = new QPushButton(tribucast::tr("Set High priority"), priorityRow);
+    auto *priorityButton = new QPushButton(tribucast::tr("Set High Priority"), priorityRow);
     priorityButton->setObjectName("tribucastSetHighPriority");
     priorityButton->setToolTip(tribucast::tr(
         "Save High as OBS's process priority. This preference is shared across services. "
@@ -150,7 +149,7 @@ void OBSBasicSettings::InitStreamPage()
         }
         if (display.isEmpty())
             display = tribucast::tr("Unavailable");
-        priorityLabel->setText(tribucast::tr("Process priority: %1").arg(display));
+        priorityLabel->setText(tribucast::tr("Process Priority: %1").arg(display));
         priorityButton->setEnabled(cfg && ui->processPriority &&
                                    ui->processPriority->findData(QStringLiteral("High")) >= 0);
     };
@@ -162,7 +161,7 @@ void OBSBasicSettings::InitStreamPage()
         config_t *cfg = App()->GetAppConfig();
         const int highIndex = ui->processPriority->findData(QStringLiteral("High"));
         if (!cfg || highIndex < 0) {
-            QMessageBox::warning(priorityRow, tribucast::tr("Process priority"),
+            QMessageBox::warning(priorityRow, tribucast::tr("Process Priority"),
                                  tribucast::tr("OBS process priority is unavailable."));
             return;
         }
@@ -177,7 +176,7 @@ void OBSBasicSettings::InitStreamPage()
                 config_set_string(cfg, "General", "ProcessPriority", previous.constData());
             else
                 config_remove_value(cfg, "General", "ProcessPriority");
-            QMessageBox::warning(priorityRow, tribucast::tr("Process priority"),
+            QMessageBox::warning(priorityRow, tribucast::tr("Process Priority"),
                                  tribucast::tr("Could not save the OBS process priority."));
             refreshPriority();
             return;
@@ -228,9 +227,6 @@ void OBSBasicSettings::InitStreamPage()
 	m.setTop(vertSpacing / 2);
 	ui->streamkeyPageLayout->setContentsMargins(m);
 
-	// TribuCast backup pilot panel
-	auto *backupPanel = tribucast_backup_recording::makePanel(this, ui->service);
-	tribucast::addCompactPanel(ui->streamkeyPageLayout, backupPanel);
 	LoadServices(false);
 
 	// TribuCast quick guide: compact help above Destination.
@@ -775,7 +771,6 @@ void OBSBasicSettings::LoadServices(bool showAll)
 	ui->service->blockSignals(false);
 	// TribuCast quick guide: service list may change with signals blocked.
 	tribucast_quickguide::sync(this, ui->service);
-	tribucast_backup_recording::sync(this, ui->service);
 	tribucast::syncPriorityVisibility(this, ui->service);
 }
 

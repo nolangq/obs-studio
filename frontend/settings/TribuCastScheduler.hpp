@@ -307,14 +307,14 @@ public:
         if (!canArm())
             return tr("Stop the current broadcast before activating another schedule.");
         if (!validCode(code) || !validServer(server))
-            return tr("Select a TribuCast server and enter a valid Gipfy- code.");
+            return tr("Select a TribuCast server and enter a valid Stream Security Code (Gipfy-).");
         const auto now = QDateTime::currentDateTimeUtc();
         if (!start.isValid() || !stop.isValid() || start.toUTC() <= now ||
             stop.toUTC() <= start.toUTC())
             return tr("Start must be in the future and stop must be after start.");
         const auto expected = digest(server, code);
         if (currentDestination() != expected)
-            return tr("Click Apply to save the selected server and Gipfy, then activate the schedule.");
+            return tr("Click Apply to save the selected server and Stream Security Code, then select Activate Schedule.");
 
         // Save dates only, as a draft in the current OBS profile. An OBS restart
         // deliberately does not rearm the schedule; an operator must confirm it.
@@ -338,7 +338,7 @@ public:
 };
 
 // Preserve the native Stream page lock except for the TribuCast-only
-// scheduler, read-only guide and backup controls. Each control still checks
+// scheduler, read-only guide and priority controls. Each control still checks
 // its own live-state eligibility; never unlock the destination fields.
 inline void setStreamPageLiveAccess(QWidget *page, QWidget *panel,
                                     bool streamActive, bool isTribuCast)
@@ -360,7 +360,7 @@ inline void setStreamPageLiveAccess(QWidget *page, QWidget *panel,
         return;
     }
     QList<QWidget *> allowed{panel};
-    for (const auto *name : {"tribucastBackupRecording", "tribucastQuickGuide", "tribucastPriorityRow"}) {
+    for (const auto *name : {"tribucastQuickGuide", "tribucastPriorityRow"}) {
         if (auto *w = page->findChild<QWidget *>(QString::fromLatin1(name)))
             allowed.append(w);
     }
@@ -524,7 +524,7 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
     auto *group = new QGroupBox(parent);
     group->setObjectName("tribucastScheduler");
     group->setFlat(true);
-    auto section = tribucast_disclosure::make(group, tr("TribuCast broadcast scheduler"),
+    auto section = tribucast_disclosure::make(group, tr("TribuCast Broadcast Scheduler"),
                                                QStringLiteral("tribucastSchedulerDisclosure"));
     auto *layout = section.layout;
     auto *body = section.body;
@@ -549,10 +549,10 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
             stop->setDateTime(QDateTime::fromSecsSinceEpoch(savedStop, QTimeZone::utc()).toLocalTime());
         }
     }
-    form->addRow(tr("Start (local time)"), start);
-    form->addRow(tr("Stop (local time)"), stop);
+    form->addRow(tr("Start (Local Time)"), start);
+    form->addRow(tr("Stop (Local Time)"), stop);
     layout->addLayout(form);
-    auto *hint = new QLabel(tr("Verify the Gipfy for this service, click Apply, then activate the schedule. "
+    auto *hint = new QLabel(tr("Verify the Stream Security Code for this service, click Apply, then Activate Schedule. "
                                "Keep OBS open and the computer awake. While live, add time here. "
                                "Use OBS's normal controls for manual broadcasts."),
                             body);
@@ -563,8 +563,8 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
     status->setTextFormat(Qt::PlainText);
     layout->addWidget(status);
     auto *buttons = new QHBoxLayout;
-    auto *arm = new QPushButton(tr("Activate schedule"), body);
-    auto *cancel = new QPushButton(tr("Cancel schedule"), body);
+    auto *arm = new QPushButton(tr("Activate Schedule"), body);
+    auto *cancel = new QPushButton(tr("Cancel Schedule"), body);
     buttons->addWidget(arm);
     buttons->addWidget(cancel);
     layout->addLayout(buttons);
@@ -574,13 +574,13 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
     auto *extensionRow = new QWidget(body);
     auto *extensionLayout = new QHBoxLayout(extensionRow);
     extensionLayout->setContentsMargins(0, 0, 0, 0);
-    auto *extensionLabel = new QLabel(tr("Add time"), extensionRow);
+    auto *extensionLabel = new QLabel(tr("Add Time"), extensionRow);
     auto *extensionMinutes = new SelectedWheelEdit<QSpinBox>(extensionRow);
     extensionMinutes->setRange(1, 1440);
     extensionMinutes->setValue(15);
     extensionMinutes->setSuffix(tr(" min"));
     extensionLabel->setBuddy(extensionMinutes);
-    auto *extend = new QPushButton(tr("Extend broadcast"), extensionRow);
+    auto *extend = new QPushButton(tr("Extend Broadcast"), extensionRow);
     extensionLayout->addWidget(extensionLabel);
     extensionLayout->addWidget(extensionMinutes);
     extensionLayout->addWidget(extend, 1);
@@ -599,18 +599,18 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
         if (canExtend && scheduler.scheduledStop().isValid())
             stop->setDateTime(scheduler.scheduledStop().toLocalTime());
         status->setText(scheduler.status());
-        const auto collapsedStatus = canExtend ? tr("TribuCast broadcast scheduler — Live")
-            : scheduler.armed() ? tr("TribuCast broadcast scheduler — Activated")
+        const auto collapsedStatus = canExtend ? tr("TribuCast Broadcast Scheduler — Live")
+            : scheduler.armed() ? tr("TribuCast Broadcast Scheduler — Activated")
             : scheduler.status().startsWith(tr("Missed scheduled start. Start manually if appropriate."))
-                ? tr("TribuCast broadcast scheduler — Check schedule")
-                : tr("TribuCast broadcast scheduler");
+                ? tr("TribuCast Broadcast Scheduler — Check Schedule")
+                : tr("TribuCast Broadcast Scheduler");
         header->setText(collapsedStatus);
         header->setToolTip(scheduler.status());
     };
     QObject::connect(extend, &QPushButton::clicked, group, [=, &scheduler] {
         const auto error = scheduler.extendByMinutes(extensionMinutes->value());
         if (!error.isEmpty())
-            QMessageBox::warning(group, tr("TribuCast schedule"), error);
+            QMessageBox::warning(group, tr("TribuCast Schedule"), error);
         refreshControls();
     });
     refreshControls();
@@ -619,7 +619,7 @@ inline QGroupBox *makePanel(QWidget *parent, QComboBox *server, QLineEdit *key)
         auto error = scheduler.arm(start->dateTime(), stop->dateTime(),
                                    server->currentData().toString(), key->text());
         if (!error.isEmpty())
-            QMessageBox::warning(group, tr("TribuCast schedule"), error);
+            QMessageBox::warning(group, tr("TribuCast Schedule"), error);
         refreshControls();
     });
     QObject::connect(cancel, &QPushButton::clicked, group, [=, &scheduler] {

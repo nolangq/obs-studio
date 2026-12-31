@@ -15,7 +15,7 @@ struct Section {
 };
 
 // Native disclosure button, not a separate window or menu. The body stays
-// alive when collapsed so schedule, backup state and input values survive.
+// alive when collapsed so schedule state and input values survive.
 inline Section make(QWidget *host, const QString &title, const QString &objectName)
 {
     host->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);

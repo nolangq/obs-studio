@@ -36,6 +36,21 @@ inline void addScenario(QVBoxLayout *layout, QWidget *parent,
 {
     auto *heading = text(parent, title, true);
     auto *body = text(parent, instruction);
+    // Plain instructions are escaped before applying limited, local emphasis.
+    // Highlight only the control names from the operator guide.
+    auto emphasized = instruction.toHtmlEscaped();
+    const char *const controls[] = {
+        "Get My Stream Security Code", "Process Priority", "Apply",
+        "Start Streaming", "Stop Streaming", "Activate Schedule",
+        "Extend Broadcast", "Cancel Schedule"
+    };
+    for (const auto *control : controls) {
+        const auto name = QString::fromLatin1(control);
+        emphasized.replace(name, QStringLiteral("<b>") + name + QStringLiteral("</b>"));
+    }
+    emphasized.replace(QStringLiteral("\n"), QStringLiteral("<br>"));
+    body->setTextFormat(Qt::RichText);
+    body->setText(emphasized);
     layout->addWidget(heading);
     layout->addWidget(body);
 }
@@ -74,42 +89,39 @@ inline QFrame *makeGuide(QWidget *parent, QComboBox *service)
     auto *detailsLayout = section.layout;
     details->setObjectName(QStringLiteral("tribucastQuickGuideDetails"));
 
-    addScenario(detailsLayout, details, QStringLiteral("Before each broadcast"),
-        QStringLiteral("Select Server A/B and verify the Stream Security Code. Set High priority, "
-                       "check that automatic backup is enabled, and click Apply. Open the scheduler, "
-                       "set start/stop times, Activate schedule, then close Settings."));
-    addScenario(detailsLayout, details, QStringLiteral("System requirements"),
-        QStringLiteral("16 GB system memory\n"
-                       "Wired internet connection with more than 10 Mbps upload speed\n"
-                       "Running additional applications simultaneously is not advised without additional memory."));
-    addScenario(detailsLayout, details, QStringLiteral("Before the service"),
-        QStringLiteral("Use the security code for this service, not a previous event. "
-                       "If you need the code, select Get My Stream Security Code. "
-                       "Check the camera and sound, use wired internet, check backup status, "
-                       "and keep OBS open and the computer awake. Confirm the schedule is activated."));
-    addScenario(detailsLayout, details, QStringLiteral("Start or stop manually"),
-        QStringLiteral("If an automatic schedule is active, cancel it first. Close Settings, then use "
-                       "Start Streaming or Stop Streaming in the main OBS window. Verify the live status. "
-                       "Cancel schedule alone does not stop a live broadcast."));
-    addScenario(detailsLayout, details, QStringLiteral("Service is running longer"),
-        QStringLiteral("In Stream Settings, open the broadcast scheduler, choose additional minutes and click Extend broadcast "
-                       "before the scheduled stop time. Confirm the updated stop time; do not stop and restart streaming."));
-    addScenario(detailsLayout, details, QStringLiteral("Internet interruption"),
-        QStringLiteral("Keep OBS open and allow automatic reconnect. Check the stream status and notify "
-                       "your TribuCast monitor if it does not recover. An active local backup may continue; "
-                       "verify its status. Do not start a second broadcast."));
-    addScenario(detailsLayout, details, QStringLiteral("Low storage or backup warning"),
-        QStringLiteral("The livestream may continue even if the automatic backup cannot start or is stopped. "
-                       "Open automatic backup to check the approved location and available storage. Notify your TribuCast monitor or IT. Do not manually delete or move an active backup."));
-    addScenario(detailsLayout, details, QStringLiteral("After the service"),
-        QStringLiteral("Confirm the livestream has stopped and any local backup has finalized. "
-                       "If recovery may be needed, select Protect current / last backup in the automatic backup section "
-                       "and notify your monitor."));
-    addScenario(detailsLayout, details, QStringLiteral("Local backup retention"),
-        QStringLiteral("With IT-authorized cleanup enabled, routine verified backups are kept for 30 days by default. "
-                       "Protected, interrupted or uncertain backups are kept. Use Protect saved backup to preserve an earlier recording before activating a new schedule. "
-                       "Only release protection when your monitor or IT confirms recovery is no longer needed. "
-                       "If automatic cleanup is disabled, backups remain until IT manages them."));
+    addScenario(detailsLayout, details, QStringLiteral("System Requirements"),
+        QStringLiteral("• 16 GB of system memory or more.\n"
+                       "• Wired internet connection with at least 10 Mbps upload speed recommended.\n"
+                       "• Close unnecessary applications to maximize computer performance."));
+    addScenario(detailsLayout, details, QStringLiteral("Before Each Broadcast"),
+        QStringLiteral("Select Server A or B and enter the Stream Security Code for the current service. "
+                       "If needed, click Get My Stream Security Code. If not already set to High, "
+                       "set Process Priority to High and click Apply.\n\n"
+                       "Test your camera, sound and internet connection. "
+                       "Keep OBS open and the computer awake throughout the broadcast."));
+    addScenario(detailsLayout, details, QStringLiteral("Starting and Stopping a Broadcast"),
+        QStringLiteral("Close Settings and select Start Streaming or Stop Streaming in the main OBS window. "
+                       "Always confirm the broadcast status."));
+    addScenario(detailsLayout, details, QStringLiteral("Optional: Automatic Broadcast Scheduler"),
+        QStringLiteral("The scheduler is an optional convenience that allows you to automatically start "
+                       "and stop a broadcast at designated times.\n\n"
+                       "To use it, open the scheduler in Stream Settings, enter the desired start and stop times, "
+                       "select Activate Schedule, and close Settings."));
+    addScenario(detailsLayout, details, QStringLiteral("Extending a Scheduled Broadcast"),
+        QStringLiteral("If a service is running longer than expected, open the scheduler, select the "
+                       "additional minutes needed and click Extend Broadcast before the scheduled stop time. "
+                       "Confirm the updated stop time."));
+    addScenario(detailsLayout, details, QStringLiteral("Ending a Scheduled Broadcast Early"),
+        QStringLiteral("If a service ends earlier than expected, simply click Stop Streaming in the main "
+                       "OBS window. There is no need to wait until the scheduled stop time."));
+    addScenario(detailsLayout, details, QStringLiteral("Canceling a Schedule"),
+        QStringLiteral("To cancel an automatic schedule, open the scheduler and select Cancel Schedule. "
+                       "Canceling a schedule does not stop an active broadcast."));
+    addScenario(detailsLayout, details, QStringLiteral("Internet Interruption"),
+        QStringLiteral("Keep OBS open and allow it to reconnect automatically. If the connection does not "
+                       "recover, contact your TribuCast monitor. Do not start a second broadcast."));
+    addScenario(detailsLayout, details, QStringLiteral("After the Service"),
+        QStringLiteral("Confirm that the broadcast has stopped."));
 
     // The dialog owns these widgets and the signal connection. No timer,
     // network call, configuration write, or streaming control is introduced.

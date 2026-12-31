@@ -3848,7 +3848,7 @@ void OBSBasicSettings::SaveSettings()
 		blog(LOG_INFO, "TribuCast optimized pilot: output configuration refreshed");
 	}
 	if (!tribuResult.message.isEmpty())
-		QMessageBox::warning(this, QStringLiteral("TribuCast streaming"), tribuResult.message);
+		QMessageBox::warning(this, QStringLiteral("TribuCast Streaming"), tribuResult.message);
 
 	if (!tribuReset && (videoChanged || advancedChanged)) {
 		main->ResetVideo();
